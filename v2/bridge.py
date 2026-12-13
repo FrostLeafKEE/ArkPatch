@@ -1,0 +1,227 @@
+"""Desktop front end contract. All commands except 'apply' and 'continue'
+are read-only for Steam. One process owns the lock through final verification."""
+from pathlib import Path
+from datetime import datetime
+import struct
+import os,sys,re,json,ctypes,shutil,hashlib,time,msvcrt,subprocess,traceback
+import settings as cfg
+from preflight import check,audit,load,unique
+from project import preview,parts,open_project,jobid,prepare
+from offline_engine import state,statefile,quiet
+from steam_blocks import proc,main as fetch
+from verify_build import verify,statinfo
+from apply_start import start
+from events import emit,progress,Paused,checkpoint
+from version_index import versions
+
+HERE=Path(__file__).resolve().parent
+GIB=2**30
+def hashfile(f):
+    with f.open('rb') as h:return hashlib.file_digest(h,'sha256').hexdigest()
+def raw_status():
+    text=cfg.acf.read_text(encoding='utf-8-sig')
+    def get(k):
+        m=re.search(r'"'+k+r'"\s+"(\d+)"',text)
+        return m[1] if m else '0'
+    check(get('appid')=='2399830','没有找到《方舟》的 Steam 安装记录。')
+    installed=get('buildid');target=get('TargetBuildID')
+    latest=''
+    try:latest=versions()[0]
+    except (OSError,ValueError,KeyError,IndexError,struct.error):pass
+    return dict(build=installed,target=target,latest=latest,flags=int(get('StateFlags')),result=get('UpdateResult'),
+                download=int(get('BytesToDownload')),touched=bool(int(get('BytesStaged')) or int(get('BytesDownloaded'))))
+def valid_complete(v,expected):
+    done=v/'write'/'complete.json'
+    if not done.is_file():return None
+    m=state(done,{})
+    check(m.get('index')==expected and not m.get('active'),'版本报告和恢复记录不匹配')
+    check(hashfile(v/'index.json')==expected,'版本报告摘要不一致')
+    index=state(v/'index.json',{})
+    check(len(index['files'])==len(m['files']) and all(row['name'] in m['files'] for row in index['files']),'文件数量不符')
+    return index,m
+def latest_report():
+    if cfg.settings.exists() and (cfg.vault/'write'/'complete.json').is_file():
+        return cfg.vault,cfg.index_hash,cfg.workspace/'amounts.json'
+    return None
+def summary():
+    loc=latest_report()
+    if not loc:return {}
+    v,expected,stats=loc
+    data=valid_complete(v,expected)
+    if not data:return {}
+    m,c=data
+    stamp=(v/'write'/'complete.json').stat().st_mtime
+    amounts=state(stats,{})
+    dates=list(v.parent.glob('saves-*/saves-sha256.json'))
+    saves=amounts.get('savecount',0)
+    if dates:saves=len(state(max(dates,key=lambda f:f.stat().st_mtime),{}))
+    def unchanged(name):
+        try:
+            p=cfg.root/name
+            return p.resolve()==p and p.is_relative_to(cfg.root) and statinfo(p)==c['files'][name]
+        except OSError:return False
+    matches=all(unchanged(row['name']) for row in m['files'])
+    return dict(matching=matches,before=m['build'],after=m['target'],count=len(m['files']),stamp=datetime.fromtimestamp(stamp).strftime('%Y-%m-%d %H:%M'),
+        blocks=amounts.get('blocks',0),write=amounts.get('write',0),unpacked=amounts.get('unpacked',0),
+        saves=saves,backup=str(v.parent),depots=len(m['depots']),network=amounts.get('network',0))
+def classify(r,armed=False,mid=False):
+    if armed and mid:return 'resume','上次写入尚未完成','请保持 Steam 和游戏关闭，继续完成已校验的任务。'
+    if r['flags']==4 and r['target'] in ('0',r['build']) and r['result']=='0' and not r.get('download'):
+        if not r['latest']:return 'unknown','已安装，待核对版本','未读到 Steam 的公开版本。启动客户端后重新检查。'
+        if r['latest']==r['build']:return 'current','已是最新版本','已与 Steam 本地版本记录核对，可以启动游戏。'
+        return 'waiting','Steam 正在准备新版本','等待客户端取得更新清单，再检查一次。'
+    if r['flags'] & 2 and r['target'] not in ('0',r['build']):
+        if r['touched']:return 'waiting','Steam 已开始处理更新','检测到已暂存的数据。为防止同时写入，补丁器已停止。'
+        if r['latest']!=r['target']:return 'waiting','等待版本同步','Steam 目标版本与本地公开清单不一致。'
+        if armed:return 'continue','上次任务可以继续','将重新核对已缓存的数据块，保留校验通过的内容。'
+        return 'available','发现可用更新','先计算缺少的数据块和各盘空间，确认后才开始下载。'
+    return 'waiting','等待 Steam 准备更新','请让 Steam 先取得更新清单，暂停后再检查。'
+def status():
+    r=raw_status()
+    m=None;mid=False
+    if cfg.settings.exists() and not (cfg.vault/'write'/'complete.json').exists():
+        if not (cfg.vault/'index.json').is_file():raise RuntimeError('恢复目录不可用，请检查备份盘。')
+        m=audit()
+        mid=(cfg.vault/'write'/'transaction.json').exists()
+        if not mid and (r['target'],r['build'])!=(m['target'],m['build']):m=None
+    mode,title,detail=classify(r,bool(m),mid)
+    disks={}
+    for k,folder in [('game',cfg.root),('cache',cfg.home),('backup',cfg.backups)]:
+        try:
+            u=shutil.disk_usage(folder.anchor)
+            disks[k]=dict(free=u.free,total=u.total,drive=folder.drive)
+        except (OSError,ValueError):disks[k]=dict(free=-1,total=0,drive=folder.drive)
+    try:report=summary()
+    except (OSError,ValueError,KeyError,RuntimeError):report={}
+    if mode=='current' and report.get('after')==r['build'] and not report.get('matching'):
+        mode,title,detail='changed','版本一致，文件有变动','部分文件与更新完成时的大小、时间或标识不同，请先核对文件。'
+    ident=jobid(m) if m else r['build']+'-'+r['target']
+    return dict(**r,mode=mode,title=title,detail=detail,steam=proc(),backupPath=str(cfg.backups),report=report,disks=disks,job=ident)
+def cache_files():
+    rec=latest_report()
+    check(rec,'没有完成记录')
+    v,expected,stats=rec
+    data=valid_complete(v,expected)
+    check(data,"找不到已完成的更新记录")
+    m,c=data
+    check(m['target']==raw_status()['build'],'仅能清理当前已安装版本的下载缓存')
+    base=cfg.cache
+    if not base.exists():return []
+    check(base.name=='patch-cache' and base.resolve()==base and base.is_relative_to(cfg.home),'缓存位置异常')
+    files={}
+    for row in m['files']:
+        check(re.fullmatch(r'plan-\d+\.json',row['filename']),'计划名称异常')
+        f=v/row['filename']
+        check(hashfile(f)==row['digest'],'计划摘要不符')
+        for loc,(size,h) in unique(state(f,{})):
+            check(re.fullmatch(r'\d+-[a-f0-9]{40}\.bin',loc.name),'缓存文件名称无效')
+            file=base/loc.name
+            if file.is_file() and not file.is_symlink() and file.stat().st_nlink==1 and file.stat().st_size==size:files[file]=h
+    return list(files.items())
+def clean(commit):
+    files=cache_files()
+    n=sum(p.stat().st_size for p,h in files)
+    if commit:
+        for i,(p,h) in enumerate(files):
+            if i%16==0:progress('核对缓存',f'{i} / {len(files)}',i,len(files))
+            check(hashlib.sha1(p.read_bytes()).hexdigest()==h,'缓存内容变化，停止清理')
+        checkpoint()
+        progress('清理缓存','仅删除已核对的补丁块',force=True,can_pause=False)
+        for p,h in files:
+            check(p.resolve()==p and p.stat().st_nlink==1 and not p.is_symlink(),'缓存路径变化')
+            p.unlink()
+    emit('cleaned' if commit else 'cache',size=n,count=len(files),build=raw_status()['build'])
+def launch_worker(key):
+    child=subprocess.run([sys.executable,'-E','-s','-B','-X','utf8','-u',str(HERE/'bridge.py'),'worker',key])
+    if child.returncode:raise SystemExit(child.returncode)
+def content_ids(meta):
+    return [(d['depot'],d['oldId'],d['newId'],d['oldSize']) for d in meta['depots']]
+def worker(key):
+    m=audit()
+    check(jobid(m)==key and cfg.workspace==open_project(m)[0],'任务版本已改变')
+    check(not (cfg.vault/'write'/'complete.json').exists(),'此版本已经完成')
+    if (cfg.vault/'write'/'transaction.json').exists():
+        quiet()
+    else:
+        require_safe()
+        current=parts()
+        check(jobid(current)==key and content_ids(current)==content_ids(m),'检测到另一版本或内容包，请重新检查')
+        fetch()
+        checkpoint()
+        progress('校验旧版','核对原始文件，请保持 Steam 暂停更新。',force=True)
+        verify()
+    start()
+    emit('completed',build=m['target'],count=len(m['files']))
+def require_safe():
+    import winreg
+    check(proc(),'请先打开并登录 Steam，然后重试。')
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER,r'Software\Valve\Steam') as key:
+        check(int(winreg.QueryValueEx(key,'RunningAppID')[0])==0,'检测到正在运行的游戏，请先保存并退出游戏。')
+def plan_id(meta,result):
+    # A confirmation applies only to the exact versions, depots and storage quote shown.
+    data=[jobid(meta),content_ids(meta),result]
+    return hashlib.sha256(json.dumps(data,sort_keys=True,separators=(',',':')).encode()).hexdigest()
+def execute(action,key='',approved=''):
+    if action=='status':
+        emit('status',**status());return
+    if action=='worker':
+        with locked('writer.lock'):worker(key)
+        return
+    with locked('guard.lock'):
+        # Never prepare a new plan if a worker survived its original launcher.
+        with locked('writer.lock'):pass
+        if action=='cache' or action=='clean':
+            check(status()['mode']=='current','有正在进行或未完成的更新，禁止清理。')
+            if action=='clean':check(key==raw_status()['build'],'当前版本已变化，请重新核对缓存。')
+            clean(action=='clean');return
+        now=status()
+        check(now['job']==key,'版本已变化，请重新检查。')
+        if action=='continue':
+            check(now['mode'] in ('resume','continue'),'没有可继续的任务。')
+            launch_worker(key);return
+        check(action in ('plan','apply') and now['mode']=='available','目前没有可处理的更新。')
+        if action=='apply':require_safe()
+        meta=parts()
+        check(jobid(meta)==key,'版本已变化，请重新检查。')
+        result=preview(meta)
+        result['network']=now['download']
+        if action=='plan':
+            emit('plan',approval=plan_id(meta,result),**result);return
+        check(approved==plan_id(meta,result),'内容清单、存档大小或空间估算已改变。请重新计算并确认。')
+        checkpoint()
+        require_safe()
+        current=parts()
+        check(jobid(current)==key and content_ids(meta)==content_ids(current),'版本或内容包已变化，请重新检查。')
+        check(not (open_project(meta)[1]/'write'/'complete.json').exists(),'该版本已有完成记录，请检查 Steam 安装状态。')
+        prepare(meta)
+        work,_=open_project(meta)
+        statefile(work/'amounts.json',result)
+        launch_worker(key)
+from contextlib import contextmanager
+@contextmanager
+def locked(name):
+    with (cfg.home/name).open('a+b') as lock:
+        lock.seek(0)
+        try:msvcrt.locking(lock.fileno(),msvcrt.LK_NBLCK,1)
+        except OSError:raise RuntimeError('补丁器已有任务在运行，请不要重复启动。')
+        yield
+def friendly(msg):
+    pairs={'Steam has exited':'Steam 已退出，请重新登录客户端后继续。','low cache space':'缓存盘可用空间不足，已保留已下载的内容。','low space':'磁盘空间不足，已停止写入。','invalid block':'补丁块或恢复块校验失败，请保留恢复目录。','bad protection':'重叠区备份校验失败，请保留恢复目录。','file changed':'文件与上次校验时不一致，请保留恢复目录。','ARK is running':'请先退出方舟。','Steam has staged':'Steam 已暂存数据或安装记录发生改变。','unsupported Steam manifest':'不支持当前清单格式。','Added or removed':'本次更新新增或删除了游戏文件，当前版本不支持，未写入。','File missing':'旧版文件缺失或有链接，已停止。','Local size':'游戏文件长度与旧版不符，已停止。','Data in Steam':'检测到 Steam 正在暂存更新，请不要同时操作。','Steam state changed':'Steam 的更新状态已变化，已暂停。','Exit Steam':'请先退出 Steam 和方舟，保留恢复目录后再继续。','A Steam game':'请先保存并退出正在运行的游戏。','Steam did not exit':'Steam 未能正常退出，未强制结束。','hash mismatch':'旧版文件与清单不符，未开始写入。','missing content':'缓存不完整，已停止写入。','readback ':'新版文件校验失败，请保留恢复目录。','bad source':'来源数据校验失败，请暂时不要启动游戏。','No pending':'没有待处理更新。'}
+    return next((w for prefix,w in pairs.items() if msg.startswith(prefix)),msg)
+if __name__=='__main__':
+    lock=ctypes.windll.kernel32.SetThreadExecutionState
+    try:
+        cfg.validate_paths()
+        if sys.argv[1]!='status':
+            cfg.home.mkdir(exist_ok=True,parents=True)
+            lock(0x80000001)
+        execute(*sys.argv[1:])
+    except Paused as e:emit('paused',message=str(e));sys.exit(2)
+    except Exception as e:
+        err=friendly(str(e))
+        if isinstance(e,FileNotFoundError) and '.manifest' in str(e):
+            err='Steam 本地清单还不齐。请先让 Steam 下载更新信息，暂停后再检查。'
+        print(traceback.format_exc(),flush=True)
+        emit('error',message=err or type(e).__name__);sys.exit(1)
+    finally:
+        if sys.argv[1]!='status':lock(0x80000000)

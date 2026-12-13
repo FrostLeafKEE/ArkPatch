@@ -1,0 +1,325 @@
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Markup;
+using System.Windows.Shapes;
+using System.Web.Script.Serialization;
+using Map=System.Collections.Generic.Dictionary<string,object>;
+using IOPath=System.IO.Path;
+using ShapePath=System.Windows.Shapes.Path;
+
+internal sealed class ArkLocal {
+    static readonly string Folder=AppDomain.CurrentDomain.BaseDirectory;
+    static readonly string Work=IOPath.Combine(Folder,"v2");
+    static readonly string Local=Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+    static readonly string Data=IOPath.Combine(Local,"ArkPatch");
+    static readonly string Python=FindPython();
+    static string FindPython(){
+        string userPath=IOPath.Combine(Local,@"Programs\Python\Python313\python.exe");
+        if(File.Exists(userPath))return userPath;
+        return IOPath.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),@"Python313\python.exe");
+    }
+    static readonly string LogDir=IOPath.Combine(Data,"logs");
+    static readonly string TestDir=IOPath.Combine(Work,"src");
+    static JavaScriptSerializer json=new JavaScriptSerializer();
+    readonly Grid page;
+    readonly Window win;
+    bool busy, allowPause, stopping;
+    string request, mode="", job="", phase="", approval="", cacheBuild="";
+    Map record;
+    string backupPath="";
+    void OpenBackups(){
+        if(Directory.Exists(backupPath)) Open(backupPath);
+        else Info("备份目录","首次备份时会自动创建目录。\n"+backupPath);
+    }
+    T UI<T>(string key) where T:FrameworkElement {return (T)page.FindName(key);}
+    void Label(string key,string text) {UI<TextBlock>(key).Text=text;}
+    Button Btn(string key) {return UI<Button>(key);}
+    static string S(Map v,string k) {return (v!=null && v.ContainsKey(k)) ? Convert.ToString(v[k]) : "";}
+    static double N(Map v,string k) {return (v!=null && v.ContainsKey(k)) ? Convert.ToDouble(v[k]) : 0;}
+    static Map Child(Map v,string k) {return (v!=null && v.ContainsKey(k)) ? v[k] as Map : null;}
+    static string Size(double n) {
+        string[] units={"B","KiB","MiB","GiB","TiB"};int i=0;
+        while(n>=1024 && i<4){n/=1024;i++;}
+        return n.ToString(i==0?"0":(n>=100?"0.0":"0.00"))+" "+units[i];
+    }
+    static SolidColorBrush Paint(string hex){return (SolidColorBrush)new BrushConverter().ConvertFromString(hex);}
+    static void Log(string line) {
+        try{Directory.CreateDirectory(LogDir);
+            File.AppendAllText(IOPath.Combine(LogDir,DateTime.Now.ToString("yyyy-MM-dd")+".log"),DateTime.Now.ToString("HH:mm:ss")+"  "+line+Environment.NewLine, Encoding.UTF8);
+        } catch(IOException){} catch(UnauthorizedAccessException){}
+    }
+    void Scene(){
+        Canvas sky=UI<Canvas>("Landscape");
+        Action<string,string,double> draw=(path,color,a)=>sky.Children.Add(new ShapePath{Data=Geometry.Parse(path),Fill=Paint(color),Opacity=a});
+        var rng=new Random(42);
+        for (int i=0;i<55;i++) {
+            int x=rng.Next(428,810),y=rng.Next(0,118);
+            double s=rng.Next(1,3);
+            var star=new Ellipse{Fill=Paint("#98E4DA"),Opacity=.18+rng.NextDouble()*.4,Width=s,Height=s};
+            Canvas.SetLeft(star,x);Canvas.SetTop(star,y);sky.Children.Add(star);
+        }
+        foreach(int r in new int[]{56,80,109,143}){
+            var arc=new Ellipse{Stroke=Paint("#ABF4EA"),StrokeThickness=.8,Opacity=.14,Width=2*r,Height=2*r};
+            Canvas.SetLeft(arc,703-r);Canvas.SetTop(arc,81-r);sky.Children.Add(arc);
+        }
+        draw("M346,173 470,114 487,118 521,93 545,105 573,78 583,83 628,39 644,60 654,57 690,100 737,59 765,77 814,27 814,173 Z","#31988B",.40);
+        draw("M573,78 583,83 628,39 644,60 654,57 676,84 651,67 638,76 628,53 619,74 619,64 585,94Z","#82C8B8",.42);
+        draw("M409,173 508,136 543,142 578,114 626,130 655,112 702,129 748,98 771,106 814,72 V173Z","#134C55",.85);
+        draw("M375,173 465,156 525,164 576,143 628,154 674,134 704,145 744,126 758,131 814,103 V173Z","#0D3945",1);
+        for(int i=0;i<100;i++){
+            int x=rng.Next(465,820),h=rng.Next(5,19),y=(int)(167-Math.Max(0,x-570)*.09-Math.Max(0,x-730)*.3+5*Math.Sin(x/24.0))+rng.Next(10);
+            var tree=new ShapePath{Fill=Paint("#092F3A"),Data=Geometry.Parse("M0,1 L3,0 6,1 4.6,1 7,1.58 4.8,1.58 8,2.4 -2,2.4 1,1.58 -1,1.58 1.3,1 Z"),Stretch=Stretch.Fill,Width=h*.54,Height=h};
+            Canvas.SetLeft(tree,x);Canvas.SetTop(tree,y-h);sky.Children.Add(tree);
+        }
+        draw("M404,173 L489,163 540,169 595,162 625,168 676,153 733,157 780,136 814,133 V173Z","#092F3A",1);
+    }
+    ArkLocal(bool test) {
+
+        using(var stream=typeof(ArkLocal).Assembly.GetManifestResourceStream("Main.xaml")) page=(Grid)XamlReader.Load(stream);
+        Scene();
+        if(test)return;
+        double scale=Math.Max(.45,Math.Min(1,Math.Min((SystemParameters.WorkArea.Height-54)/558,(SystemParameters.WorkArea.Width-30)/860)));
+        win=new Window{Title="ArkPatch · 方舟原地更新器",WindowStartupLocation=WindowStartupLocation.CenterScreen,
+            SizeToContent=SizeToContent.WidthAndHeight, ResizeMode=ResizeMode.CanMinimize,
+            Content=new Viewbox{Width=860*scale,Height=558*scale,Child=page}};
+        win.Closing+=(s,e)=>{if(busy){e.Cancel=true; if(allowPause && !stopping && Ask("任务还在运行","要在下一个安全位置暂停吗？\n请等暂停完成后再关闭窗口。"))Pause();else if(!allowPause || stopping)Label("Note","请等当前步骤完成后再关闭。");}};
+        win.Loaded+=async(s,e)=>await Run("status");
+        Btn("Primary").Click+=async(s,e)=>{
+            if(busy) {if(allowPause && !stopping)Pause();return;}
+            if(mode=="available")await Run("plan");
+            else if(mode=="resume" || mode=="continue"){
+                if(Ask("继续任务  ·  "+job,(mode=="resume"?"上次写入尚未提交。请保持 Steam 和游戏关闭，直到全部文件校验通过。":"请退出所有游戏，让 Steam 保持登录并暂停方舟更新。将重新检查缓存和旧版文件，随后正常退出 Steam。")+"\n\n保留恢复材料。意外断电可能需要重新下载游戏。确认继续吗？"))await Run("continue");
+            } else await Run("status");
+        };
+        Btn("Help").Click+=(s,e)=>Open(IOPath.Combine(Folder,"使用说明.txt"));
+        Btn("Backups").Click+=(s,e)=>OpenBackups();
+        Btn("Logs").Click+=(s,e)=>Open(LogDir);
+        Btn("Report").Click+=(s,e)=>Report();
+        Btn("Cache").Click+=async(s,e)=>{if(!busy)await Run("cache");};
+    }
+    void Open(string path) {
+        try{Process.Start(new ProcessStartInfo(path){UseShellExecute=true});}catch(Exception ex){Info("未能打开",ex.Message);}
+    }
+    void Info(string title,string text){MessageBox.Show(win,text,title,MessageBoxButton.OK,MessageBoxImage.Information);}
+    bool Ask(string title,string text){
+        return MessageBox.Show(win,text,title,MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)==MessageBoxResult.Yes;
+    }
+    void Report(){
+        if(record==null)return;
+        Info("更新详情  ·  "+S(record,"stamp"),
+            "版本   "+S(record,"before")+"   →   "+S(record,"after")+"\n\n"+
+            "预计网络下载    "+Size(N(record,"network"))+"\n解压后的补丁    "+Size(N(record,"unpacked"))+
+            "\n新增数据块        "+N(record,"blocks").ToString("N0")+" 个\n原地写入量        "+Size(N(record,"write"))+
+            "\n整文件校验        "+S(record,"count")+" 个通过\n存档与配置        "+S(record,"saves")+" 个已备份\n\n"+
+            "恢复目录\n"+S(record,"backup")+"\n\n校验结果来自更新完成时的记录。写入量包含复用的旧数据，不等于下载量或额外占用。");
+    }
+    void Icon(string state){
+        bool ok=state=="current",arrow=state=="available" || state=="continue",wait=state=="busy";
+        UI<Ellipse>("StatusDisk").Fill=Paint(ok || arrow ? "#6DE8CD":(wait?"#A9DFEA":"#FFD387"));
+        UI<ShapePath>("StatusIcon").Data=Geometry.Parse(ok?"M9,16 L14,21 L23,11":arrow?"M16,8 V22 M10,16 L16,22 L22,16":wait?"M16,8 V16 L21,19":"M16,9 V17 M16,22 V22.4");
+    }
+    void ActionButton(string name,bool enabled){
+        Btn("Primary").Content=name;Btn("Primary").IsEnabled=enabled;
+    }
+    void Meter(bool active){
+        UI<Grid>("Meter").Visibility=active?Visibility.Visible:Visibility.Collapsed;
+        UI<StackPanel>("VersionRow").Visibility=active?Visibility.Collapsed:Visibility.Visible;
+    }
+    void Status(Map v){
+        mode=S(v,"mode"); job=S(v,"job");
+        bool steam=S(v,"steam")=="True";
+        Label("Steam",steam?"Steam 正在运行":"Steam 已关闭");
+        UI<Ellipse>("Dot").Fill=Paint(steam?"#0EAD83":"#91A7B0");
+        Label("Title",S(v,"title"));Label("Detail",S(v,"detail"));Icon(mode);
+        Label("Installed",S(v,"build"));Label("Latest",S(v,"latest")==""?"—":S(v,"latest"));
+        record=Child(v,"report");
+        bool found=N(record,"count")>0;
+        Btn("Report").IsEnabled=found;
+        Label("Date",found?S(record,"stamp"):"—");Label("Before",found?S(record,"before"):"—");Label("After",found?S(record,"after"):"—");
+        Label("Badge",found?"已完成":"暂无记录");
+        Label("Save",found?"已备份 "+S(record,"saves")+" 个存档和配置文件":"暂时没有可读取的更新记录");
+        Label("Network",found?Size(N(record,"network")):"—");Label("Blocks",found?N(record,"blocks").ToString("N0"):"—");
+        Label("Files",found?S(record,"count")+" / "+S(record,"count"):"—");
+        backupPath=S(v,"backupPath");
+        foreach(string drive in new[]{"game","cache","backup"}){
+            var d=Child(Child(v,"disks"),drive);
+            Label("Drive"+drive,S(d,"drive"));
+            double free=N(d,"free"),total=N(d,"total");
+            Label("Free"+drive,total==0?"不可用":Size(free));
+            UI<Border>("Bar"+drive).Width=total>0?Math.Min(306,306*free/total):0;
+        }
+        Label("Note",mode=="resume"?"写入尚未完成，请保持 Steam 关闭":"仅通过本机 Steam 客户端下载");
+        Meter(false);
+        ActionButton(mode=="available"?"计算更新方案":mode=="continue"?"继续更新":mode=="resume"?"恢复写入":"重新检查",true);
+    }
+    void Progress(Map v){
+        phase=S(v,"stage");
+        allowPause=!stopping && (S(v,"canPause")=="True" || phase=="原地写入");
+        Label("Title",phase);Icon("busy");
+        Label("Detail",S(v,"detail"));
+        double total=N(v,"total"),done=N(v,"done"),speed=N(v,"speed");
+        Meter(total>0);
+        double part=total>0?Math.Min(1,done/total):0;
+        UI<Border>("Fill").Width=350*part;
+        Label("Rate",(part*100).ToString("0.0")+"%"+(speed>0?"  ·  "+Size(speed)+"/s":""));
+        ActionButton(stopping?"等待暂停…":allowPause?"安全暂停":"处理中…",allowPause);
+        if(!stopping)Label("Note",phase=="原地写入" || phase=="整文件回读" || phase=="准备写入" || phase=="写入前复核"?"请勿启动 Steam，也不要关机":"请勿同时在 Steam 里启动游戏或更新");
+        if(phase=="写入前复核" || phase=="原地写入"){
+            Label("Steam","Steam 已关闭");UI<Ellipse>("Dot").Fill=Paint("#91A7B0");
+        }
+    }
+    void Pause(){
+        try{
+            File.WriteAllText(IOPath.Combine(Data,request+".pause"),"pause");
+            stopping=true;allowPause=false;ActionButton("等待暂停…",false);
+            Label("Note","正在等待安全位置，请保持窗口开启");
+        }catch(Exception ex){Info("发送暂停请求失败",ex.Message);}
+    }
+    ProcessStartInfo Command(string action){
+        if(!File.Exists(Python))throw new InvalidOperationException("未找到本机 Python 3.13，请查看使用说明。");
+        string arg=action;
+        if(action=="plan" || action=="apply" || action=="continue"){
+            if(!Regex.IsMatch(job,@"^[0-9]+-[0-9]+$"))throw new InvalidOperationException("任务编号无效，请重新检查。");
+            arg+=" "+job;
+            if(action=="apply"){
+                if(!Regex.IsMatch(approval,"^[0-9a-f]{64}$"))throw new InvalidOperationException("请先计算更新方案。");
+                arg+=" "+approval;
+            }
+        }else if(action=="clean"){
+            if(!Regex.IsMatch(cacheBuild,"^[0-9]+$"))throw new InvalidOperationException("请重新检查缓存版本。");
+            arg+=" "+cacheBuild;
+        }
+        var psi=new ProcessStartInfo(Python,"-E -s -B -X utf8 -u bridge.py "+arg){
+            WorkingDirectory=Work,UseShellExecute=false,CreateNoWindow=true,
+            RedirectStandardOutput=true,RedirectStandardError=true,StandardOutputEncoding=Encoding.UTF8,StandardErrorEncoding=Encoding.UTF8
+        };
+        psi.EnvironmentVariables["ARK_LOCAL_REQUEST"]=request;
+        return psi;
+    }
+    async Task<Map> Read(string action){
+        Map last=null;
+        Log("运行 "+action);
+        using(var process=Process.Start(Command(action))){
+            var errors=process.StandardError.ReadToEndAsync();
+            string line;
+            while((line=await process.StandardOutput.ReadLineAsync())!=null){
+                if(!line.StartsWith("@@")){Log(line);continue;}
+                Map item;
+                try{item=json.Deserialize<Map>(line.Substring(2));}
+                catch(ArgumentException){Log("收到无法解析的进度消息");continue;}
+                if(S(item,"event")=="progress"){Progress(item);continue;}
+                Log(line);
+                last=item;
+            }
+            string err=await errors;
+            if(err.Length>0)Log(err);
+            await Task.Run(()=>process.WaitForExit());
+            if(last==null || (process.ExitCode!=0 && S(last,"event")!="error" && S(last,"event")!="paused"))
+                throw new InvalidOperationException("后台未正常结束。请保留缓存和备份，查看运行日志。写入中断时请保持 Steam 关闭。");
+        }
+        return last;
+    }
+    string Plan(Map v){
+        var sizes=Child(v,"space");
+        return "版本   "+job.Replace("-","   →   ")+"\n将更新 "+S(v,"files")+" 个文件，新增 "+N(v,"blocks").ToString("N0")+" 个数据块。\n预计下载 "+Size(N(v,"network"))+"，磁盘写入 "+Size(N(v,"write"))+"。\n\n"+
+            "预计新增空间（备份盘另留 3 GiB，其余盘各 2 GiB）\n"+
+            "下载缓存       "+Size(N(sizes,"cache"))+"\n存档与恢复   "+Size(N(sizes,"backup"))+"\n游戏增长       "+Size(N(sizes,"game"))+"\n备份目录       "+backupPath+
+            "\n\n请保存并退出所有游戏，保持 Steam 登录并暂停方舟更新。备份和下载完成后，补丁器会正常退出 Steam，校验写入后再启动它。"+
+            "\n\n恢复材料不含完整游戏。断电或强行中止可能需要重新下载。确定开始吗？";
+    }
+    async Task Run(string action){
+        if(busy)return;
+        busy=true;
+        try{
+            while(action!=null){
+                string next=null;
+                request=Guid.NewGuid().ToString("N");allowPause=false;stopping=false;
+                Btn("Cache").IsEnabled=false;Btn("Report").IsEnabled=false;
+                ActionButton("处理中…",false);
+                Label("Title",action=="status"?"正在检查本地版本":action=="cache"?"正在核对缓存清单":action=="clean"?"正在核对缓存内容":"正在准备更新");
+                Label("Detail","请稍候，窗口会显示当前进度。");Meter(false);Icon("busy");
+                var v=await Read(action);
+                allowPause=false;
+                string pauseFile=IOPath.Combine(Data,request+".pause");
+                if(File.Exists(pauseFile))File.Delete(pauseFile);
+                string kind=S(v,"event");
+                switch(kind){
+                    case "status": Status(v);break;
+                    case "plan": approval=S(v,"approval"); next=!stopping && Ask("确认原地更新", Plan(v))?"apply":"status";break;
+                    case "cache":
+                        cacheBuild=S(v,"build");
+                        if(N(v,"count")<=0){Info("下载缓存","没有可清理的已完成补丁块。");next="status";}
+                        else next=Ask("清理已完成的下载缓存","本次可清理 "+N(v,"count").ToString("N0")+" 个数据块，共 "+Size(N(v,"size"))+"。\n只会删除当前已完成版本的补丁块。备份目录的存档、旧版数据和恢复记录都会保留。\n\n确定清理吗？")?"clean":"status";
+                        break;
+                    case "cleaned":Info("清理完成","已清理 "+Size(N(v,"size"))+" 的下载缓存。");next="status";break;
+                    case "completed":Info("原地更新完成",S(v,"count")+" 个文件已全部回读校验通过。\n已提交版本 "+S(v,"build")+"。可以打开 Steam。");next="status";break;
+                    case "paused":case "error":
+                        if(action=="status")throw new InvalidOperationException(S(v,"message"));
+                        Info(kind=="paused"?"已暂停":"任务已停止",S(v,"message")+"\n\n返回首页核对状态。如果显示写入未完成，请保持 Steam 关闭。");
+                        next="status";break;
+                    default:throw new InvalidOperationException("没有收到预期的更新结果，请查看运行日志。");
+                }
+                action=next;
+            }
+        }catch(Exception ex){
+            Log(ex.ToString());
+            mode="error";Meter(false);Icon(mode);Label("Title","暂时无法确认状态");
+            Label("Detail",ex.Message);Label("Note","请保留恢复材料，查看运行日志");
+            ActionButton("重新检查",true);
+        }finally{
+            busy=false;allowPause=false;stopping=false;Btn("Cache").IsEnabled=mode=="current" && N(record,"count")>0;
+        }
+    }
+
+    static void Png(Visual visual,int w,int h,Stream output){
+        var bmp=new RenderTargetBitmap(w,h,96,96,PixelFormats.Pbgra32);
+        bmp.Render(visual);
+        var encoder=new PngBitmapEncoder();encoder.Frames.Add(BitmapFrame.Create(bmp));encoder.Save(output);
+    }
+    // A documentation image made entirely from fixtures, including the disk usage.
+    void Preview(){
+        long gib=1073741824L;
+        Status(new Map{
+            {"steam",true},{"mode","current"},{"title","已是最新版本"},
+            {"detail","已与 Steam 本地版本记录核对，可以启动游戏。"},
+            {"build","20000100"},{"latest","20000100"},
+            {"report",new Map{
+                {"before","20000000"},{"after","20000100"},{"stamp","示例数据"},
+                {"count",12},{"blocks",1536},{"network",1342177280},{"saves",24}
+            }},
+            {"disks",new Map{
+                {"game",new Map{{"drive","D:"},{"free",120*gib},{"total",512*gib}}},
+                {"cache",new Map{{"drive","C:"},{"free",80*gib},{"total",256*gib}}},
+                {"backup",new Map{{"drive","E:"},{"free",380*gib},{"total",512*gib}}}
+            }}
+        });
+        page.Measure(new Size(860,558));
+        page.Arrange(new Rect(0,0,860,558));page.UpdateLayout();
+        using(var f=File.Create(IOPath.Combine(TestDir,"preview.png")))Png(page,860,558,f);
+    }
+    [STAThread] public static int Main(string[] args){
+        bool test=args.Length==1 && args[0]=="--render-demo";
+        try{
+            var app=new Application();
+            var instance=new ArkLocal(test);
+            if(test){instance.Preview();return 0;}
+            using(var singleton=new System.Threading.Mutex(false,@"Local\ArkLocal_2399830_v2")){
+                try{if(!singleton.WaitOne(0)){MessageBox.Show("更新器已经打开，请切换到原来的窗口。","方舟原地更新器");return 0;}}
+                catch(System.Threading.AbandonedMutexException){}
+                return app.Run(instance.win);
+            }
+        }catch(Exception ex){
+            if(test) File.WriteAllText(IOPath.Combine(TestDir,"render-error.txt"),ex.ToString());
+            else {Log(ex.ToString());MessageBox.Show(ex.Message,"更新器启动失败");}
+            return 1;
+        }
+    }
+}
