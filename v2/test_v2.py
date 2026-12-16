@@ -157,8 +157,10 @@ class Tests(unittest.TestCase):
             clock=Mock();clock.monotonic.side_effect=iter(range(0,1000000,25))
             requests=[]
             def send(args,**kw):
-                self.assertEqual(args[1],'-ifrunning')
-                for i in range(2,len(args),4):
+                self.assertEqual(args[1:5],['-ifrunning','-silent','-url','steam://'])
+                self.assertTrue(kw['startupinfo'].dwFlags & dl.subprocess.STARTF_USESHOWWINDOW)
+                self.assertEqual(kw['startupinfo'].wShowWindow,dl.subprocess.SW_HIDE)
+                for i in range(5,len(args),4):
                     cmd,game,dep,h=args[i:i+4]
                     self.assertEqual((cmd,game),('+download_chunk','2399830'))
                     requests.append(h)

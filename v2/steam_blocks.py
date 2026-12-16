@@ -9,6 +9,20 @@ def steam_io():
     # The client's lifetime is independent of the UI and its pipes.
     return dict(stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
         creationflags=subprocess.CREATE_NO_WINDOW,env={k:v for k,v in os.environ.items() if k!='ARK_LOCAL_REQUEST'})
+def dispatch(batch):
+    # The running client raises its main window for a bare command line,
+    # even with -silent. Put the empty Steam URL BEFORE all +commands.
+    # With a trailing URL this client only executed the first download.
+    if not batch:return
+    args=[str(steam/'steam.exe'),'-ifrunning','-silent','-url','steam://']
+    for depot,h in batch:
+        check(re.fullmatch('[0-9]+',depot) and re.fullmatch('[a-f0-9]{40}',h),'invalid block request')
+        args.extend(['+download_chunk','2399830',depot,h])
+    si=subprocess.STARTUPINFO()
+    si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    si.wShowWindow=subprocess.SW_HIDE
+    subprocess.run(args,cwd=steam,timeout=25,check=True,startupinfo=si,**steam_io())
+
 def proc():
     cmd=[str(Path(os.environ['SystemRoot'])/'System32'/'tasklist.exe'),'/FI','IMAGENAME eq steam.exe','/FO','CSV','/NH']
     return b'"steam.exe"' in subprocess.check_output(cmd,creationflags=subprocess.CREATE_NO_WINDOW).lower()
@@ -65,15 +79,15 @@ def main():
                 check(proc(),'Steam has exited')
                 cur=acf.read_text(encoding='utf-8-sig')
                 check(all(re.search(r'"'+k+r'"\s+"'+str(v)+r'"',cur) for k,v in [('buildid',meta['build']),('TargetBuildID',meta['target']),('BytesStaged',0),('BytesDownloaded',0)]),'Steam state changed')
-                args=[str(steam/'steam.exe'),'-ifrunning']
+                batch=[]
                 for src in pending[:9]:
                     f,depot,h,n=todo[src]
                     active[src]=now
                     if not valid(src,n,h):
                         check(src not in previously,'Steam 的原有同名数据块校验失败，请先核对 '+src.name)
-                        args.extend(['+download_chunk','2399830',depot,h])
+                        batch.append((depot,h))
                 del pending[:9]
-                if len(args)>2:subprocess.run(args,cwd=steam,timeout=25,check=True,**steam_io())
+                dispatch(batch)
             if now-last>12:
                 print('verified',total-len(todo),'/',total,'elapsed',int(now-started),'s',flush=True);last=now
             time.sleep(.2)
