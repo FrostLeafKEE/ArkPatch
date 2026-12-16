@@ -5,9 +5,15 @@ A Windows utility for applying eligible **ARK: Survival Ascended** updates in pl
 当《方舟：生存飞升》只下载一小部分补丁，却要求为巨大的资源文件留出整份临时空间时，ArkPatch 可以先算出哪些旧数据能复用，再按安全的读写顺序在原文件内完成更新。磁盘写入量仍可能远大于下载量。
 
 > [!WARNING]
-> **实验性源码预览版。** 程序会直接改写游戏文件和 Steam 安装记录。请先另存一份重要存档。恢复数据只覆盖本次更新需要的内容，断电、文件损坏或其他程序同时写入仍可能导致重新下载游戏。
+> **实验性预览版。** 程序会直接改写游戏文件和 Steam 安装记录。请先另存一份重要存档。恢复数据只覆盖本次更新需要的内容，断电、文件损坏或其他程序同时写入仍可能导致重新下载游戏。
 
 ![ArkPatch 中文界面，使用模拟版本号、备份计数和磁盘用量](v2/src/preview.png)
+
+## 下载便携版
+
+[下载 ArkPatch v2.0.1 Windows x64 便携版](https://github.com/weq060601-coder/ArkPatch/releases/download/v2.0.1/ArkPatch-v2.0.1-win-x64.zip) · [发布说明与 SHA-256 校验文件](https://github.com/weq060601-coder/ArkPatch/releases/tag/v2.0.1)
+
+将整个 ZIP 解压到本地目录，双击 **ArkPatch.exe**。请保留同目录的 `runtime` 和 `v2` 文件夹。便携版内置 Python 3.13，使用 Windows 的 .NET Framework 4.8。GitHub 自动提供的 Source code 压缩包仅包含源码。
 
 ## 适用范围
 
@@ -42,6 +48,10 @@ Set-Location ArkPatch
 5. 所有受影响文件通过整文件 SHA-1 回读校验后，程序才会提交安装记录并尝试重启 Steam。
 
 **中断后**，重新打开同一份 ArkPatch。若提示恢复写入，请保持 Steam 关闭，保留缓存和备份目录。若提示继续下载，请先启动并登录 Steam。遇到校验失败或路径变化时，先保留现场，避免反复尝试写入。
+
+## 构建便携版
+
+在仓库根目录运行 PowerShell 脚本 `.\package.ps1`。脚本校验 [Python 官方嵌入包](https://www.python.org/downloads/release/python-31317/) 的 SHA-256，编译界面，运行离线测试，再解压并检查成品。ZIP 和校验文件位于 `dist`。
 
 ## 数据保存在本机
 

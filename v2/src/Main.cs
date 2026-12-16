@@ -22,6 +22,8 @@ internal sealed class ArkLocal {
     static readonly string Data=IOPath.Combine(Local,"ArkPatch");
     static readonly string Python=FindPython();
     static string FindPython(){
+        string runtime=IOPath.Combine(Folder,"runtime");
+        if(Directory.Exists(runtime))return IOPath.Combine(runtime,"python.exe");
         string userPath=IOPath.Combine(Local,@"Programs\Python\Python313\python.exe");
         if(File.Exists(userPath))return userPath;
         return IOPath.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),@"Python313\python.exe");
@@ -184,7 +186,7 @@ internal sealed class ArkLocal {
         }catch(Exception ex){Info("发送暂停请求失败",ex.Message);}
     }
     ProcessStartInfo Command(string action){
-        if(!File.Exists(Python))throw new InvalidOperationException("未找到本机 Python 3.13，请查看使用说明。");
+        if(!File.Exists(Python))throw new InvalidOperationException("找不到 Python 运行环境。请完整解压便携包，或参考使用说明安装 Python 3.13。");
         string arg=action;
         if(action=="plan" || action=="apply" || action=="continue"){
             if(!Regex.IsMatch(job,@"^[0-9]+-[0-9]+$"))throw new InvalidOperationException("任务编号无效，请重新检查。");
@@ -307,9 +309,21 @@ internal sealed class ArkLocal {
     }
     [STAThread] public static int Main(string[] args){
         bool test=args.Length==1 && args[0]=="--render-demo";
+        bool smoke=args.Length==1 && args[0]=="--check-portable";
         try{
             var app=new Application();
-            var instance=new ArkLocal(test);
+            var instance=new ArkLocal(test || smoke);
+            if(smoke){
+                if(Python!=IOPath.Combine(Folder,"runtime","python.exe"))return 2;
+                instance.request=Guid.NewGuid().ToString("N");
+                var check=instance.Command("status");
+                check.Arguments="-E -s -B -X utf8 -c \"import bridge,sys; assert sys.flags.isolated and sys.version_info[:2]==(3,13)\"";
+                using(var process=Process.Start(check)){
+                    process.StandardError.ReadToEnd();
+                    process.WaitForExit();
+                    return process.ExitCode;
+                }
+            }
             if(test){instance.Preview();return 0;}
             using(var singleton=new System.Threading.Mutex(false,@"Local\ArkLocal_2399830_v2")){
                 try{if(!singleton.WaitOne(0)){MessageBox.Show("更新器已经打开，请切换到原来的窗口。","方舟原地更新器");return 0;}}
@@ -317,6 +331,7 @@ internal sealed class ArkLocal {
                 return app.Run(instance.win);
             }
         }catch(Exception ex){
+            if(smoke)return 3;
             if(test) File.WriteAllText(IOPath.Combine(TestDir,"render-error.txt"),ex.ToString());
             else {Log(ex.ToString());MessageBox.Show(ex.Message,"更新器启动失败");}
             return 1;
