@@ -12,7 +12,7 @@ from steam_blocks import proc,main as fetch
 from verify_build import verify,statinfo
 from apply_start import start
 from events import emit,progress,Paused,checkpoint
-from version_index import versions
+from version_index import versions, CacheError, sources
 
 HERE=Path(__file__).resolve().parent
 GIB=2**30
@@ -25,10 +25,14 @@ def raw_status():
         return m[1] if m else '0'
     check(get('appid')=='2399830','没有找到《方舟》的 Steam 安装记录。')
     installed=get('buildid');target=get('TargetBuildID')
-    latest=''
-    try:latest=versions()[0]
-    except (OSError,ValueError,KeyError,IndexError,struct.error):pass
-    return dict(build=installed,target=target,latest=latest,flags=int(get('StateFlags')),result=get('UpdateResult'),
+    latest='';error='';kind='unknown';count=0
+    try:
+        kind,paths=sources();count=len(paths)
+        latest=versions()[0]
+    except CacheError as e:error=e.code
+    except OSError:error='busy'
+    except (ValueError,KeyError,IndexError,struct.error):error='invalid'
+    return dict(cacheKind=kind,cacheCount=count,cacheError=error,beta='"BetaKey"' in text,build=installed,target=target,latest=latest,flags=int(get('StateFlags')),result=get('UpdateResult'),
                 download=int(get('BytesToDownload')),touched=bool(int(get('BytesStaged')) or int(get('BytesDownloaded'))))
 def valid_complete(v,expected):
     done=v/'write'/'complete.json'
@@ -66,16 +70,53 @@ def summary():
         saves=saves,backup=str(v.parent),depots=len(m['depots']),network=amounts.get('network',0))
 def classify(r,armed=False,mid=False):
     if armed and mid:return 'resume','上次写入尚未完成','请保持 Steam 和游戏关闭，继续完成已校验的任务。'
+    if r.get('beta'):return 'branch','仅支持 Steam 公开版','请先核对游戏属性中的测试版设置。'
+    if r['flags'] & 2 and r['touched']:
+        return 'waiting','Steam 已开始处理更新','已有下载或暂存数据，请在 Steam 中继续，勿同时写入。'
+    if not r['latest']:
+        issue=r.get('cacheError') or 'absent'
+        title={'missing':'缺少 Steam 版本缓存','absent':'等待方舟公开版信息','format':'无法识别 Steam 缓存',
+               'busy':'暂时无法读取版本缓存','invalid':'版本缓存校验失败'}[issue]
+        return 'unknown',title,str(CacheError(issue))
     if r['flags']==4 and r['target'] in ('0',r['build']) and r['result']=='0' and not r.get('download'):
-        if not r['latest']:return 'unknown','已安装，待核对版本','未读到 Steam 的公开版本。启动客户端后重新检查。'
         if r['latest']==r['build']:return 'current','已是最新版本','已与 Steam 本地版本记录核对，可以启动游戏。'
-        return 'waiting','Steam 正在准备新版本','等待客户端取得更新清单，再检查一次。'
     if r['flags'] & 2 and r['target'] not in ('0',r['build']):
-        if r['touched']:return 'waiting','Steam 已开始处理更新','检测到已暂存的数据。为防止同时写入，补丁器已停止。'
-        if r['latest']!=r['target']:return 'waiting','等待版本同步','Steam 目标版本与本地公开清单不一致。'
+        if r['latest']!=r['target']:
+            return 'mismatch','Steam 目标与公开版不同','请核对下方版本号。保持更新暂停，等待 Steam 同步，必要时重启客户端。'
         if armed:return 'continue','上次任务可以继续','将重新核对已缓存的数据块，保留校验通过的内容。'
         return 'available','发现可用更新','先计算缺少的数据块和各盘空间，确认后才开始下载。'
-    return 'waiting','等待 Steam 准备更新','请让 Steam 先取得更新清单，暂停后再检查。'
+    if r['target'] in ('0',r['build']):
+        return 'pending','Steam 尚未指定更新目标','请在 Steam 下载页检查方舟更新，获取清单后保持暂停。'
+    return 'pending','等待 Steam 更新状态','请检查 Steam 下载队列，待状态同步后再试。'
+
+def manifest_status(r,mode,title,detail):
+    # Read only metadata. The full planner will still recheck every manifest.
+    try:
+        meta=parts()
+        if (meta['build'],meta['target'])!=(r['build'],r['target']):
+            r['manifestIssue']='changed'
+            return 'pending','Steam 版本刚刚发生变化','正在等待 Steam 同步，请保持更新暂停。'
+        for d in meta['depots']:
+            for field in ('oldId','newId'):
+                name=str(d['depot'])+'_'+d[field]+'.manifest'
+                if not (cfg.steam/'depotcache'/name).is_file():
+                    which='旧版' if field=='oldId' else '新版'
+                    r['manifestIssue']='missing_old' if field=='oldId' else 'missing_new'
+                    r['depot']=d['depot']
+                    return 'manifest','缺少'+which+'内容清单',f"内容包 {d['depot']} 缺少{which}清单。请让 Steam 同步，保留下载缓存。"
+    except CacheError as e:
+        r['manifestIssue']='cache_'+e.code
+        return 'manifest','内容包版本信息不可用',str(e)
+    except (RuntimeError,OSError,ValueError,TypeError,IndexError,KeyError,struct.error) as e:
+        r['manifestIssue']='metadata'
+        if str(e).startswith(('Data in Steam','Steam has staged')):
+            r['manifestIssue']='staged'
+            return 'waiting','Steam 已开始处理更新','检测到暂存数据或安装记录变化，请先检查 Steam 下载页。'
+        message=friendly(str(e)) if isinstance(e,RuntimeError) else 'Steam 安装记录正在变化或不完整。'
+        if message=='unexpected depot set':message='内容包或安装大小与记录不符，请核对 Steam 中的 DLC 设置。'
+        return 'manifest','请检查 Steam 更新清单',message
+    return mode,title,detail
+
 def status():
     r=raw_status()
     m=None;mid=False
@@ -85,6 +126,8 @@ def status():
         mid=(cfg.vault/'write'/'transaction.json').exists()
         if not mid and (r['target'],r['build'])!=(m['target'],m['build']):m=None
     mode,title,detail=classify(r,bool(m),mid)
+    if mode in ('available','continue'):
+        mode,title,detail=manifest_status(r,mode,title,detail)
     disks={}
     for k,folder in [('game',cfg.root),('cache',cfg.home),('backup',cfg.backups)]:
         try:
@@ -206,7 +249,7 @@ def locked(name):
         except OSError:raise RuntimeError('补丁器已有任务在运行，请不要重复启动。')
         yield
 def friendly(msg):
-    pairs={'Steam has exited':'Steam 已退出，请重新登录客户端后继续。','low cache space':'缓存盘可用空间不足，已保留已下载的内容。','low space':'磁盘空间不足，已停止写入。','invalid block':'补丁块或恢复块校验失败，请保留恢复目录。','bad protection':'重叠区备份校验失败，请保留恢复目录。','file changed':'文件与上次校验时不一致，请保留恢复目录。','ARK is running':'请先退出方舟。','Steam has staged':'Steam 已暂存数据或安装记录发生改变。','unsupported Steam manifest':'不支持当前清单格式。','Added or removed':'本次更新新增或删除了游戏文件，当前版本不支持，未写入。','File missing':'旧版文件缺失或有链接，已停止。','Local size':'游戏文件长度与旧版不符，已停止。','Data in Steam':'检测到 Steam 正在暂存更新，请不要同时操作。','Steam state changed':'Steam 的更新状态已变化，已暂停。','Exit Steam':'请先退出 Steam 和方舟，保留恢复目录后再继续。','A Steam game':'请先保存并退出正在运行的游戏。','Steam did not exit':'Steam 未能正常退出，未强制结束。','hash mismatch':'旧版文件与清单不符，未开始写入。','missing content':'缓存不完整，已停止写入。','readback ':'新版文件校验失败，请保留恢复目录。','bad source':'来源数据校验失败，请暂时不要启动游戏。','No pending':'没有待处理更新。'}
+    pairs={'Steam has exited':'Steam 已退出，请重新登录客户端后继续。','low cache space':'缓存盘可用空间不足，已保留已下载的内容。','low space':'磁盘空间不足，已停止写入。','invalid block':'补丁块或恢复块校验失败，请保留恢复目录。','bad protection':'重叠区备份校验失败，请保留恢复目录。','file changed':'文件与上次校验时不一致，请保留恢复目录。','ARK is running':'请先退出方舟。','Steam has staged':'Steam 已暂存数据或安装记录发生改变。','unsupported Steam manifest':'不支持当前清单格式。','File missing':'旧版文件缺失或有链接，已停止。','Local size':'游戏文件长度与旧版不符，已停止。','Data in Steam':'检测到 Steam 正在暂存更新，请不要同时操作。','Steam state changed':'Steam 的更新状态已变化，已暂停。','Exit Steam':'请先退出 Steam 和方舟，保留恢复目录后再继续。','A Steam game':'请先保存并退出正在运行的游戏。','Steam did not exit':'Steam 未能正常退出，未强制结束。','hash mismatch':'旧版文件与清单不符，未开始写入。','missing content':'缓存不完整，已停止写入。','readback ':'新版文件校验失败，请保留恢复目录。','bad source':'来源数据校验失败，请暂时不要启动游戏。','No pending':'没有待处理更新。'}
     return next((w for prefix,w in pairs.items() if msg.startswith(prefix)),msg)
 if __name__=='__main__':
     lock=ctypes.windll.kernel32.SetThreadExecutionState

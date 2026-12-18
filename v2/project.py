@@ -10,6 +10,7 @@ from layout import layout
 import events
 def snap_saves(directory):
     base=root/'ShooterGame'/'Saved'
+    directory.mkdir(parents=True,exist_ok=True)
     hashes={}
     for sub in ('Config','SavedArksLocal','SaveGames','LocalProfiles'):
         for file in (base/sub).rglob('*'):
@@ -27,6 +28,7 @@ def snap_saves(directory):
     statefile(directory/'saves-sha256.json',hashes)
     print('已备份并校验存档和配置',len(hashes),'个文件。')
 def generate(meta):
+    owners={}
     for j,d in enumerate(meta['depots']):
         events.progress('比对清单',f"内容包 {d['depot']}   ·   {j+1} / {len(meta['depots'])}",j,len(meta['depots']),force=True)
         dep=d['depot']
@@ -34,6 +36,11 @@ def generate(meta):
         old=get('oldId');new=get('newId')
         check(sum(x['size'] for x in old.values())==d['oldSize'],'Installed size mismatch')
         d['newSize']=sum(x['size'] for x in new.values())
+        for name in old.keys() | new.keys():
+            key=name.casefold()
+            changed=old.get(name)!=new.get(name)
+            check(key not in owners or not (changed or owners[key]),'多个内容包或文件指向同一路径 '+name)
+            owners[key]=changed
         yield from compare(old,new,dep)
 def jobid(meta):
     return meta['build']+'-'+meta['target']
@@ -55,12 +62,15 @@ def required_volumes(locations):
 
 def preview(meta):
     added={};removed={};extra=total=protect=0;seen=set()
+    created=deleted=0
     savebytes=sum(item.stat().st_size for sub in ('Config','SavedArksLocal','SaveGames','LocalProfiles')
         for item in (root/'ShooterGame'/'Saved'/sub).rglob('*') if item.is_file())
     work,v=open_project(meta)
     for p in generate(meta):
         check(p['name'].lower() not in seen,'Duplicate target')
         seen.add(p['name'].lower())
+        created+=int(p['old'].get('absent',False))
+        deleted+=int(p['target'].get('absent',False))
         chunks,src,order,save=layout(p)
         layout(p,True)
         total+=sum(chunks[i][1] for i in order)
@@ -88,7 +98,7 @@ def preview(meta):
     needs=required_volumes([(work,c,2),(v,g,3),(root,extra,2),(steam,0,2)])
     for volume,(need,margin) in needs.items():
         check(shutil.disk_usage(volume).free>need+margin*2**30,f'{volume} 没有足够的临时空间和安全余量。')
-    return dict(files=len(seen),blocks=len(added),unpacked=new,write=total,old=old,protect=protect,saves=savebytes,space=sizes)
+    return dict(files=len(seen),created=created,deleted=deleted,modified=len(seen)-created-deleted,blocks=len(added),unpacked=new,write=total,old=old,protect=protect,saves=savebytes,space=sizes)
 def prepare(meta):
     work,v=open_project(meta)
     check(not (v/'write'/'transaction.json').exists(),'已有写入进度，不能重建此任务')
@@ -105,6 +115,7 @@ def prepare(meta):
         saved(v/filename,raw)
         meta['files'].append(dict(name=p['name'],depot=p['depot'],filename=filename,digest=hashlib.sha256(raw).hexdigest()))
         folder=v/('old-'+str(p['depot']));folder.mkdir(exist_ok=True)
+        if p['old'].get('absent'):continue
         with (root/p['name']).open('rb',buffering=0) as file:
             for j,x,_ in p['reverse']:
                 if x>=0:continue

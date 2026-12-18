@@ -2,7 +2,7 @@
 No network login, account access, downloaded code, or third-party modules."""
 import json,re,struct,hashlib,os
 from pathlib import Path
-from preflight import check,root,acf
+from preflight import check,root,acf,game_file
 
 def number(data,i):
     n=0
@@ -53,20 +53,26 @@ def operations(a,b):
     for x,n,h in a['chunks']:
         at[x]=h;locations.setdefault(h,x)
     return [[i,locations.get(h,-1),0] for i,(x,n,h) in enumerate(b['chunks']) if at.get(x)!=h]
+def missing():
+    # A missing path and an existing zero-byte file have distinct states.
+    return dict(absent=True,size=0,sha=None,chunks=[])
+
 def changes(a,b,depot):
-    check(set(a)==set(b),'Added or removed files require a new plan; stopped before patching')
-    for name,old in a.items():
-        target=b[name]
+    for name in dict.fromkeys((*a,*b)):
+        old=a[name] if name in a else missing()
+        target=b[name] if name in b else missing()
         if old['sha']==target['sha'] and old['size']==target['size']:continue
-        check((name.startswith('ShooterGame\\') or name.startswith('Engine\\') or re.fullmatch('Manifest_[A-Za-z0-9_]+[.]txt',name)) and not any(x.lower() in ['saved','save backups','mods','localprofiles','savedarkslocal'] for x in name.split('\\')),'Unexpected content: '+name)
+        game_file(name)
         yield dict(depot=depot,name=name,old=old,target=target,forward=operations(old,target),reverse=operations(target,old))
 
 def compare(a,b,depot):
     for plan in changes(a,b,depot):
-        name=plan['name'];old=plan['old']
-        f=root/name
-        check(f.is_relative_to(root) and f.resolve()==f and f.is_file() and f.stat().st_nlink==1,'File missing or linked: '+name)
-        check(f.stat().st_size==old['size'],'Local size is different: '+name)
+        name=plan['name'];old=plan['old'];f=root/name
+        if old.get('absent'):
+            check(not os.path.lexists(f),'新增文件已存在，已保留本地文件 '+name)
+        else:
+            check(f.is_file(),'File missing or linked: '+name)
+            check(f.stat().st_size==old['size'],'Local size is different: '+name)
         yield plan
 def parts():
     a=acf.read_text(encoding='utf-8-sig')

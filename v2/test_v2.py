@@ -35,6 +35,78 @@ class Tests(unittest.TestCase):
                 exercise(meta,arr,acf)
             test_offline.isolate(self.path,setup)
 
+    def test_added_removed_resume_and_rollback(self):
+        def run(meta,arr,original):
+            from test_offline import create,vb
+            import hashlib
+            old=r'ShooterGame\Content\old.bin'
+            new=r'Engine\New Folder\new.bin'
+            empty=r'Engine\New Folder\empty.txt'
+            zero=r'ShooterGame\Content\oldzero.txt'
+            before=[b'abcd',b'efgh'];after=[b'ijkl',b'12345']
+            (eng.root/old).write_bytes(b''.join(before));(eng.root/zero).touch()
+            prev={old:create(before),zero:create([])};nxt={new:create(after),empty:create([])}
+            d=meta['depots'][0];d['oldSize']=8;d['newSize']=9
+            meta['depots']=[d];meta['files']=[]
+            original=original.replace(('"size" "'+str(sum(map(len,next(iter(arr.values()))[0])))+'"').encode(),b'"size" "8"',1)
+            eng.acf.write_bytes(original)
+            base=self.path/'sample';store=base/'recovery';work=base/'work';work.mkdir(parents=True)
+            depot=base/'depotcache';depot.mkdir()
+            for n in ('101','201'):(depot/('2399831_'+n+'.manifest')).write_bytes(b'test')
+            for mod in (eng,vb,pf,ui.cfg):
+                for key,value in dict(workspace=work,vault=store,cache=work/'patch-cache',index_hash='').items():
+                    self.stack.enter_context(patch.object(mod,key,value))
+            self.stack.enter_context(patch.object(pj,'settings',ui.cfg.settings))
+            self.stack.enter_context(patch.object(pj,'steam',base))
+            self.stack.enter_context(patch.object(pj,'open_project',return_value=(work,store)))
+            self.stack.enter_context(patch.object(pj,'read_manifest',side_effect=lambda _,dep,id:prev if id=='101' else nxt))
+            plan=pj.preview(meta)
+            self.assertEqual((plan['created'],plan['deleted'],plan['modified'],plan['space']['game'],plan['old']),(2,2,0,9,8))
+            pj.prepare(meta)
+            for mod in (eng,vb,pf,ui.cfg):mod.index_hash=hashlib.sha256((store/'index.json').read_bytes()).hexdigest()
+            eng.cache.mkdir()
+            for data in after:(eng.cache/('2399831-'+eng.digest(data)+'.bin')).write_bytes(data)
+            vb.verify()
+            actual=eng.change_presence
+            for cut in (old,new):
+                def interrupt(path,*args):
+                    actual(path,*args)
+                    if path==eng.root/cut:raise InterruptedError()
+                with patch.object(eng,'change_presence',interrupt),self.assertRaises(InterruptedError):eng.run()
+                self.assertEqual(eng.acf.read_bytes(),original)
+            eng.run()
+            self.assertEqual((eng.root/new).read_bytes(),b''.join(after))
+            self.assertFalse((eng.root/old).exists());self.assertFalse((eng.root/zero).exists())
+            self.assertEqual((eng.root/empty).read_bytes(),b'')
+            self.assertTrue(ui.summary()['matching'])
+            for block in eng.cache.glob('*.bin'):block.unlink()
+            eng.run(True)
+            self.assertEqual(eng.acf.read_bytes(),original)
+            self.assertEqual((eng.root/old).read_bytes(),b''.join(before))
+            self.assertTrue((eng.root/zero).is_file())
+            self.assertFalse((eng.root/new).exists());self.assertFalse((eng.root/empty).exists())
+        self.fixture(run)
+
+    def test_conflict_and_staged_write(self):
+        def run(meta,arr,original):
+            name=r'Engine\example.bin';f=eng.root/name;f.parent.mkdir()
+            chunks=[b'chunk a',b'chunk b'];new={name:test_offline.create(chunks)}
+            p,=sm.compare({},new,2399831)
+            progress=self.path/'stage.json'
+            def interrupted(h):
+                if h==eng.digest(chunks[1]):raise InterruptedError()
+                return chunks[0]
+            with self.assertRaises(InterruptedError):eng.change_presence(f,p,False,progress,interrupted,lambda:None,None)
+            self.assertFalse(f.exists());f.write_bytes(b'local file')
+            with self.assertRaises(RuntimeError):list(sm.compare({},new,2399831))
+            with self.assertRaises(RuntimeError):eng.change_presence(f,p,False,progress,interrupted,lambda:None,None)
+            self.assertEqual(f.read_bytes(),b'local file');f.unlink()
+            eng.change_presence(f,p,False,progress,lambda h:chunks[1],lambda:None,None)
+            self.assertEqual(f.read_bytes(),b''.join(chunks))
+            for n in (r'ShooterGame\Saved\a',r'Engine\Mods\bar',r'Engine\..\other',r'Engine\CON'):
+                with self.assertRaises(RuntimeError):list(sm.changes({}, {n:new[name]},1))
+        self.fixture(run)
+
     def test_library_discovery(self):
         with tempfile.TemporaryDirectory(prefix='ark-library-') as tmp:
             folder = Path(tmp).resolve()
@@ -71,8 +143,8 @@ class Tests(unittest.TestCase):
         self.assertEqual(mode(),'waiting')
         r.update(flags=4,build='222')
         self.assertEqual(ui.classify(r,True,True)[0],'resume')
-        with self.assertRaisesRegex(RuntimeError,'Added or removed'):
-            list(sm.changes({'test':{}},{},1))
+        with self.assertRaisesRegex(RuntimeError,'Unexpected content'):
+            list(sm.changes({'test':test_offline.create([])},{},1))
 
     def test_confirmation_must_match_plan(self):
         def run(meta,arr,original):

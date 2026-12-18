@@ -1,24 +1,34 @@
-# ArkPatch v2.0.1 · Windows x64 预览版
+# ArkPatch v2.1.1 · Windows x64 预览版
 
-**下载 ArkPatch-v2.0.1-win-x64.zip**，完整解压后双击 **ArkPatch.exe**。保留同目录的 runtime 和 v2 文件夹。Windows 需要 .NET Framework 4.8，便携版已包含 Python 3.13.17 和对应的许可文件。
+**下载 ArkPatch-v2.1.1-win-x64.zip**，完整解压后双击 **ArkPatch.exe**。保留同目录的 runtime 和 v2 文件夹。Windows 需要 .NET Framework 4.8，便携版已包含 Python 3.13.17 和对应的许可文件。
 
-## 本版更新
+## 紧急修复 Steam 版本识别
 
-- 修复 Steam 在分批下载和重试时反复切到前台的问题。下载期间可以将客户端最小化到托盘。
+- 兼容 Steam 的新版 v42 分片缓存和旧版 v41 单文件缓存，修复旧版工具可能一直等待更新或读到过期公开版的问题。
+- 首页并列显示已安装、Steam 目标和公开版。等待同步时每 15 秒自动复查，区分缺少版本缓存、缺少新旧内容清单和目标版本冲突。自动复查不会启动更新。
+- 新增「导出诊断」，只保存版本、缓存类型和状态码等信息，不包含个人路径、账号或日志。
+
+如果仍提示版本不同，请确认使用公开分支，暂停方舟更新，等待 Steam 同步。尚未进入写入阶段时可重启 Steam 再检查。目标版本确实不一致时仍会停止。若已提示「恢复写入」，请保持 Steam 关闭，使用原版本完成恢复。
+
+## 包含 v2.1.0 的改进
+
+- 支持已安装内容包中的新增、修改和移除，分别显示文件数量和空间预算。新增文件在校验后就位，移除前保护旧数据。支持中断恢复，避免覆盖同名本地文件。
+- 修复没有本地存档时无法创建备份清单。
+- 沿用此前改进，避免 Steam 在分批下载和重试时反复切到前台的问题。下载期间可以将客户端最小化到托盘。
 - 新增免安装便携包、中文使用说明和 SHA-256 校验文件。GitHub 自动生成的 Source code 压缩包供开发者使用。
 
 ## 第一次使用
 
 在 Steam 中登录拥有《方舟：生存飞升》的账号，等客户端取得更新清单，保持游戏更新暂停。退出所有游戏，在 ArkPatch 中点击“计算更新方案”，核对版本、磁盘用量和备份位置。写入和校验期间请保持 Steam 关闭。
 
-仅支持 Steam 公开分支中符合条件的增量更新。新增或删除游戏文件、清单缺失或已开始暂存时，程序可能无法处理。原地更新会修改游戏文件和 Steam 安装记录。请提前独立备份重要存档，中断后可能需要重新下载游戏。
+仅支持 Steam 公开分支中符合条件的增量更新。新增内容包、路径冲突、清单缺失或已开始暂存时，程序可能无法处理。原地更新会修改游戏文件和 Steam 安装记录。请提前独立备份重要存档，中断后可能需要重新下载游戏。
 
 ## 校验下载文件
 
 在下载目录用 PowerShell 执行下列命令，将输出的 SHA-256 与同页的 SHA256SUMS.txt 比对。
 
 ```powershell
-Get-FileHash -Algorithm SHA256 .\ArkPatch-v2.0.1-win-x64.zip
+Get-FileHash -Algorithm SHA256 .\ArkPatch-v2.1.1-win-x64.zip
 ```
 
-[使用说明](https://github.com/weq060601-coder/ArkPatch/blob/v2.0.1/使用说明.txt) · [反馈问题](https://github.com/weq060601-coder/ArkPatch/issues)
+[使用说明](https://github.com/weq060601-coder/ArkPatch/blob/main/使用说明.txt) · [反馈问题](https://github.com/weq060601-coder/ArkPatch/issues)

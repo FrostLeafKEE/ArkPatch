@@ -15,6 +15,7 @@ using Map=System.Collections.Generic.Dictionary<string,object>;
 using IOPath=System.IO.Path;
 using ShapePath=System.Windows.Shapes.Path;
 
+[assembly: System.Reflection.AssemblyVersion("2.1.1.0")]
 internal sealed class ArkLocal {
     static readonly string Folder=AppDomain.CurrentDomain.BaseDirectory;
     static readonly string Work=IOPath.Combine(Folder,"v2");
@@ -33,9 +34,29 @@ internal sealed class ArkLocal {
     static JavaScriptSerializer json=new JavaScriptSerializer();
     readonly Grid page;
     readonly Window win;
-    bool busy, allowPause, stopping;
+    bool busy, allowPause, stopping, polling;
     string request, mode="", job="", phase="", approval="", cacheBuild="";
     Map record;
+    readonly System.Windows.Threading.DispatcherTimer refresh=new System.Windows.Threading.DispatcherTimer{Interval=TimeSpan.FromSeconds(15)};
+    string diagnostic="ArkPatch v2.1.1\r\nmode=initializing";
+    static string DiagnosticText(Map v){
+        var lines=new StringBuilder("ArkPatch v2.1.1\r\n");
+        foreach(string key in new[]{"mode","cacheKind","cacheCount","cacheError","steam","build","target","latest","flags","result","touched","beta","manifestIssue","depot"}){
+            string value=S(v,key);
+            if(Regex.IsMatch(value,@"\A[a-zA-Z0-9_-]{1,24}\z"))lines.AppendLine(key+"="+value);
+        }
+        return lines.ToString();
+    }
+    void ExportDiagnostic(){
+        var dialog=new Microsoft.Win32.SaveFileDialog{Title="保存脱敏诊断报告",Filter="文本文件 (*.txt)|*.txt",DefaultExt=".txt",FileName="ArkPatch-诊断-"+DateTime.Now.ToString("yyyyMMdd-HHmmss")+".txt"};
+        string snapshot=diagnostic;
+        if(dialog.ShowDialog(win)!=true)return;
+        try{File.WriteAllText(dialog.FileName,snapshot,Encoding.UTF8);Label("Note","已保存脱敏诊断报告，仅保存在本机");}
+        catch(Exception ex){Info("无法保存诊断报告",ex.Message);}
+    }
+    static bool AutoCheck(string state){
+        return state=="unknown" || state=="pending" || state=="mismatch" || state=="manifest";
+    }
     string backupPath="";
     void OpenBackups(){
         if(Directory.Exists(backupPath)) Open(backupPath);
@@ -92,7 +113,12 @@ internal sealed class ArkLocal {
         win=new Window{Title="ArkPatch · 方舟原地更新器",WindowStartupLocation=WindowStartupLocation.CenterScreen,
             SizeToContent=SizeToContent.WidthAndHeight, ResizeMode=ResizeMode.CanMinimize,
             Content=new Viewbox{Width=860*scale,Height=558*scale,Child=page}};
-        win.Closing+=(s,e)=>{if(busy){e.Cancel=true; if(allowPause && !stopping && Ask("任务还在运行","要在下一个安全位置暂停吗？\n请等暂停完成后再关闭窗口。"))Pause();else if(!allowPause || stopping)Label("Note","请等当前步骤完成后再关闭。");}};
+        win.Closing+=(s,e)=>{if(busy && !polling){e.Cancel=true; if(allowPause && !stopping && Ask("任务还在运行","要在下一个安全位置暂停吗？\n请等暂停完成后再关闭窗口。"))Pause();else if(!allowPause || stopping)Label("Note","请等当前步骤完成后再关闭。");}};
+        refresh.Tick+=async(s,e)=>{
+            if(!busy && AutoCheck(mode))await Run("status",true);
+        };
+        win.Closed+=(s,e)=>refresh.Stop();
+        Btn("Diagnostics").Click+=(s,e)=>ExportDiagnostic();
         win.Loaded+=async(s,e)=>await Run("status");
         Btn("Primary").Click+=async(s,e)=>{
             if(busy) {if(allowPause && !stopping)Pause();return;}
@@ -136,6 +162,8 @@ internal sealed class ArkLocal {
         UI<StackPanel>("VersionRow").Visibility=active?Visibility.Collapsed:Visibility.Visible;
     }
     void Status(Map v){
+        diagnostic=DiagnosticText(v);
+        Label("Target",S(v,"target")=="0" || S(v,"target")==""?"—":S(v,"target"));
         mode=S(v,"mode"); job=S(v,"job");
         bool steam=S(v,"steam")=="True";
         Label("Steam",steam?"Steam 正在运行":"Steam 已关闭");
@@ -158,7 +186,7 @@ internal sealed class ArkLocal {
             Label("Free"+drive,total==0?"不可用":Size(free));
             UI<Border>("Bar"+drive).Width=total>0?Math.Min(306,306*free/total):0;
         }
-        Label("Note",mode=="resume"?"写入尚未完成，请保持 Steam 关闭":"仅通过本机 Steam 客户端下载");
+        Label("Note",AutoCheck(mode)?"每 15 秒自动复查  ·  上次 "+DateTime.Now.ToString("HH:mm:ss"):mode=="resume"?"写入尚未完成，请保持 Steam 关闭":"仅通过本机 Steam 客户端下载");
         Meter(false);
         ActionButton(mode=="available"?"计算更新方案":mode=="continue"?"继续更新":mode=="resume"?"恢复写入":"重新检查",true);
     }
@@ -206,9 +234,9 @@ internal sealed class ArkLocal {
         psi.EnvironmentVariables["ARK_LOCAL_REQUEST"]=request;
         return psi;
     }
-    async Task<Map> Read(string action){
+    async Task<Map> Read(string action,bool background){
         Map last=null;
-        Log("运行 "+action);
+        if(!background)Log("运行 "+action);
         using(var process=Process.Start(Command(action))){
             var errors=process.StandardError.ReadToEndAsync();
             string line;
@@ -218,7 +246,7 @@ internal sealed class ArkLocal {
                 try{item=json.Deserialize<Map>(line.Substring(2));}
                 catch(ArgumentException){Log("收到无法解析的进度消息");continue;}
                 if(S(item,"event")=="progress"){Progress(item);continue;}
-                Log(line);
+                if(!background || S(item,"event")!="status")Log(line);
                 last=item;
             }
             string err=await errors;
@@ -231,24 +259,27 @@ internal sealed class ArkLocal {
     }
     string Plan(Map v){
         var sizes=Child(v,"space");
-        return "版本   "+job.Replace("-","   →   ")+"\n将更新 "+S(v,"files")+" 个文件，新增 "+N(v,"blocks").ToString("N0")+" 个数据块。\n预计下载 "+Size(N(v,"network"))+"，磁盘写入 "+Size(N(v,"write"))+"。\n\n"+
+        return "版本   "+job.Replace("-","   →   ")+"\n新增 "+N(v,"created")+" 个文件，修改 "+N(v,"modified")+" 个，移除 "+N(v,"deleted")+" 个。\n新增 "+N(v,"blocks").ToString("N0")+" 个数据块。\n预计下载 "+Size(N(v,"network"))+"，磁盘写入 "+Size(N(v,"write"))+"。\n\n"+
             "预计新增空间（备份盘另留 3 GiB，其余盘各 2 GiB）\n"+
             "下载缓存       "+Size(N(sizes,"cache"))+"\n存档与恢复   "+Size(N(sizes,"backup"))+"\n游戏增长       "+Size(N(sizes,"game"))+"\n备份目录       "+backupPath+
             "\n\n请保存并退出所有游戏，保持 Steam 登录并暂停方舟更新。备份和下载完成后，补丁器会正常退出 Steam，校验写入后再启动它。"+
             "\n\n恢复材料不含完整游戏。断电或强行中止可能需要重新下载。确定开始吗？";
     }
-    async Task Run(string action){
+    async Task Run(string action,bool background=false){
         if(busy)return;
-        busy=true;
+        refresh.Stop();
+        busy=true;polling=background;
         try{
             while(action!=null){
                 string next=null;
                 request=Guid.NewGuid().ToString("N");allowPause=false;stopping=false;
-                Btn("Cache").IsEnabled=false;Btn("Report").IsEnabled=false;
-                ActionButton("处理中…",false);
-                Label("Title",action=="status"?"正在检查本地版本":action=="cache"?"正在核对缓存清单":action=="clean"?"正在核对缓存内容":"正在准备更新");
-                Label("Detail","请稍候，窗口会显示当前进度。");Meter(false);Icon("busy");
-                var v=await Read(action);
+                if(!background){
+                    Btn("Cache").IsEnabled=false;Btn("Report").IsEnabled=false;
+                    ActionButton("处理中…",false);
+                    Label("Title",action=="status"?"正在检查本地版本":action=="cache"?"正在核对缓存清单":action=="clean"?"正在核对缓存内容":"正在准备更新");
+                    Label("Detail","请稍候，窗口会显示当前进度。");Meter(false);Icon("busy");
+                }
+                var v=await Read(action,background);
                 allowPause=false;
                 string pauseFile=IOPath.Combine(Data,request+".pause");
                 if(File.Exists(pauseFile))File.Delete(pauseFile);
@@ -273,10 +304,13 @@ internal sealed class ArkLocal {
             }
         }catch(Exception ex){
             Log(ex.ToString());
+            diagnostic="ArkPatch v2.1.1\r\nmode=error\r\n";
             mode="error";Meter(false);Icon(mode);Label("Title","暂时无法确认状态");
             Label("Detail",ex.Message);Label("Note","请保留恢复材料，查看运行日志");
             ActionButton("重新检查",true);
         }finally{
+            polling=false;
+            if(win.IsVisible && AutoCheck(mode))refresh.Start();
             busy=false;allowPause=false;stopping=false;Btn("Cache").IsEnabled=mode=="current" && N(record,"count")>0;
         }
     }
@@ -292,7 +326,7 @@ internal sealed class ArkLocal {
         Status(new Map{
             {"steam",true},{"mode","current"},{"title","已是最新版本"},
             {"detail","已与 Steam 本地版本记录核对，可以启动游戏。"},
-            {"build","20000100"},{"latest","20000100"},
+            {"build","20000100"},{"target","20000100"},{"latest","20000100"},
             {"report",new Map{
                 {"before","20000000"},{"after","20000100"},{"stamp","示例数据"},
                 {"count",12},{"blocks",1536},{"network",1342177280},{"saves",24}
@@ -314,6 +348,9 @@ internal sealed class ArkLocal {
             var app=new Application();
             var instance=new ArkLocal(test || smoke);
             if(smoke){
+                string sample=DiagnosticText(new Map{{"mode","mismatch"},{"target","222"},{"backupPath","PRIVATE"},{"steam","C:/PRIVATE"},{"latest","123\nPRIVATE"}});
+                if(sample.Contains("PRIVATE") || !sample.Contains("target=222") || !sample.Contains("mode=mismatch"))return 4;
+                if(!AutoCheck("mismatch") || !AutoCheck("unknown") || !AutoCheck("manifest") || !AutoCheck("pending") || AutoCheck("resume") || AutoCheck("available"))return 5;
                 if(Python!=IOPath.Combine(Folder,"runtime","python.exe"))return 2;
                 instance.request=Guid.NewGuid().ToString("N");
                 var check=instance.Command("status");

@@ -116,6 +116,58 @@ def patch_one(path,p,back,progress,spare,fetch,guard=quiet,hook=None):
         os.fsync(file.fileno());note(len(order))
     guard()
     check_build(path,target)
+def change_presence(path,p,back,progress,fetch,guard,prior):
+    # Keep absent paths distinct from legitimate empty files in both directions.
+    source,target=(p['target'],p['old']) if back else (p['old'],p['target'])
+    log=state(progress,{})
+    tag=dict(name=p['name'],back=back,source=source['sha'],target=target['sha'])
+    if log:check(log['op']==tag,'wrong progress file')
+    guard()
+    if target.get('absent'):
+        if log and statinfo(path) is None:return
+        check(prior is not None and statinfo(path)==prior,'file changed '+path.name)
+        check_build(path,source)
+        if not log:statefile(progress,dict(op=tag))
+        guard()
+        check(statinfo(path)==prior,'file changed '+path.name)
+        path.unlink()
+        return
+    path.parent.mkdir(parents=True,exist_ok=True)
+    check(path.parent.resolve()==path.parent,'目录位置发生改变')
+    if not log:
+        check(not os.path.lexists(path),'新增路径已被占用 '+path.name)
+        log=dict(op=tag,token=os.urandom(16).hex())
+        statefile(progress,log)
+    check(re.fullmatch('[a-f0-9]{32}',log['token']),'暂存记录异常')
+    stage=path.parent/('.arkpatch-'+log['token']+'.part')
+    if os.path.lexists(path):
+        check(not os.path.lexists(stage) and log.get('ready')==statinfo(path),'同名文件已存在 '+path.name)
+        check_build(path,target)
+        return
+    if not os.path.lexists(stage):
+        with stage.open('xb'):pass
+    if 'inode' not in log:
+        item=statinfo(stage)
+        check(item[0]==0,'暂存路径被占用')
+        log['inode']=item[2];statefile(progress,log)
+    check(statinfo(stage)[2]==log.get('inode'),'暂存文件已改变')
+    with ordered_handle(stage) as f:
+        for j,(offset,n,h) in enumerate(target['chunks']):
+            if j%32==0:
+                events.progress('写入新增文件',path.name,offset,target['size'])
+                events.checkpoint()
+            if digest(get_at(f,offset,n))==h:continue
+            data=fetch(h)
+            check(len(data)==n and digest(data)==h,'invalid block '+h)
+            f.seek(offset);check(f.write(data)==n,'short write')
+        f.truncate(target['size']);os.fsync(f.fileno())
+    check_build(stage,target)
+    log['ready']=statinfo(stage);statefile(progress,log)
+    guard()
+    check(statinfo(stage)==log['ready'] and not os.path.lexists(path),'同名文件已存在或暂存文件改变')
+    stage.rename(path)  # Windows rename never overwrites a competing file.
+    check_build(path,target)
+
 def inspect_old(meta,raw):
     text=raw.decode('utf-8-sig')
     for k,v in [('appid','2399830'),('buildid',meta['build']),('TargetBuildID',meta['target']),('BytesDownloaded',0),('BytesStaged',0)]:
@@ -205,7 +257,15 @@ def run(back=False):
         if row['name'] in ready['files']:continue
         p=load(row)
         target=p['old' if back else 'target']
-        growth+=max(0,target['size']-(root/row['name']).stat().st_size)
+        existing=statinfo(root/row['name'])
+        current=existing[0] if existing else 0
+        if not existing and ready['active']==row['name']:
+            log=state(directory/row['filename'],{})
+            if re.fullmatch('[a-f0-9]{32}',log.get('token','')):
+                part=(root/row['name']).parent/('.arkpatch-'+log['token']+'.part')
+                item=statinfo(part)
+                if item and item[2]==log.get('inode'):current=item[0]
+        growth+=max(0,target['size']-current)
         data,_,_,keep=layout(p,back)
         for i in keep:
             if not scratch_name(directory/'overlap',data[i][2]).is_file():protection+=data[i][1]
@@ -213,9 +273,9 @@ def run(back=False):
         check(shutil.disk_usage(root).free>growth+protection+2*1024**3,'low space')
     else:
         check(shutil.disk_usage(vault).free>protection+2*1024**3 and shutil.disk_usage(root).free>growth+2*1024**3,'low space')
+    from preflight import check_cache
+    check(check_cache(order,back),'missing content')
     if not back:
-        from preflight import check_cache
-        check(check_cache(order),'missing content')
         precheck()
         if marker.exists():saved(initial,raw)
         else:
@@ -236,9 +296,14 @@ def run(back=False):
         depot=p['depot']
         def fetch(h):
             return (vault/f'old-{depot}'/f'{h}.bin' if back else cache/f'{depot}-{h}.bin').read_bytes()
-        patch_one(file,p,back,directory/row['filename'],directory/'overlap',fetch,guard=precheck)
+        if p['old'].get('absent') or p['target'].get('absent'):
+            change_presence(file,p,back,directory/row['filename'],fetch,precheck,validated['files'][name])
+        else:
+            patch_one(file,p,back,directory/row['filename'],directory/'overlap',fetch,guard=precheck)
+        actual=statinfo(file)
+        check((actual is None)==bool(p['old' if back else 'target'].get('absent')),'file changed '+name)
         print('readback OK',name,flush=True)
-        ready['active']=None;ready['files'][name]=statinfo(file);statefile(marker,ready)
+        ready['active']=None;ready['files'][name]=actual;statefile(marker,ready)
     precheck()
     for name,s in ready['files'].items():check(statinfo(root/name)==s,'file changed '+name)
     check(len(ready['files'])==len(order),'file count')

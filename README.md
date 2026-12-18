@@ -11,16 +11,22 @@ A Windows utility for applying eligible **ARK: Survival Ascended** updates in pl
 
 ## 下载便携版
 
-[下载 ArkPatch v2.0.1 Windows x64 便携版](https://github.com/weq060601-coder/ArkPatch/releases/download/v2.0.1/ArkPatch-v2.0.1-win-x64.zip) · [发布说明与 SHA-256 校验文件](https://github.com/weq060601-coder/ArkPatch/releases/tag/v2.0.1)
+[下载 ArkPatch v2.1.1 Windows x64 便携版](https://github.com/weq060601-coder/ArkPatch/releases/download/v2.1.1/ArkPatch-v2.1.1-win-x64.zip) · [发布说明与 SHA-256 校验文件](https://github.com/weq060601-coder/ArkPatch/releases/tag/v2.1.1)
 
 将整个 ZIP 解压到本地目录，双击 **ArkPatch.exe**。请保留同目录的 `runtime` 和 `v2` 文件夹。便携版内置 Python 3.13，使用 Windows 的 .NET Framework 4.8。GitHub 自动提供的 Source code 压缩包仅包含源码。
+
+## v2.1.1 版本识别修复
+
+支持 Steam 旧版单文件缓存（v41）和新版分片缓存（v42）。首页显示已安装、Steam 目标和本地缓存中的公开版。等待目标、版本缓存或内容清单同步时，每 15 秒自动复查一次。复查不会启动下载或写入游戏。
+
+如果 Steam 目标和公开版持续不同，请确认使用公开分支，保持更新暂停，等 Steam 完成同步。若尚未进入写入阶段，可重启 Steam 后再检查。已开始下载或暂存的更新请交由 Steam 处理。反馈时可点 **导出诊断**，仅在本地生成包含版本、缓存类型和状态码的文本，不含个人路径、账号或日志。
 
 ## 适用范围
 
 - Windows x64、Steam 桌面客户端、App ID `2399830` 的公开分支。需要已登录且具备游戏授权的账号。
 - 游戏位于单个可识别的本地 Steam 库。工具会从注册表读取客户端目录，并检查 `libraryfolders.vdf`。不支持网络盘或经链接重定向的目录。
 - Steam 已获取新旧内容清单，更新处于暂停状态，尚未下载或暂存此次更新的数据。
-- 当前只处理已安装内容包中文件集合不变的更新。新增或删除文件、清单缺失、旧文件校验不通过时会停止。Steam 客户端命令和缓存格式变化也可能影响兼容性。
+- v2.1.0 支持已安装内容包内的新增、修改和移除。多个内容包的变更路径冲突、清单缺失或旧文件校验失败时会停止。Steam 客户端命令和缓存格式变化也可能影响兼容性。
 
 ## 从源码运行
 
@@ -39,13 +45,15 @@ Set-Location ArkPatch
 
 ## 更新流程
 
+**v2.1.0** 在确认窗口分别列出新增、修改和移除的文件数。新增文件在同目录写入临时文件，校验通过后再改名，遇到同名文件会停止。移除前先备份数据块并核对旧文件。出现中断时请保留临时文件、缓存和恢复材料。空目录会保留。
+
 **v2.0.1** 修复了分批下载和重试时 Steam 反复切到前台的问题。下载期间可以将 Steam 最小化到托盘，继续使用其他窗口。
 
 1. 在 Steam 里等待版本信息更新，暂停《方舟》的下载。保存进度，退出所有游戏，让 Steam 保持登录。
 2. 点击 **计算更新方案**。核对版本、下载量、写入量和分盘空间。若几项用途共用一盘，程序会合并计算空间需求。
 3. 确认后，程序备份存档和配置，对比新旧清单，通过已登录的 Steam 请求缺少的数据块。程序不要求输入登录凭据。
 4. 下载和旧版校验完成后，程序请求 Steam 正常退出。写入和回读期间保持电脑通电，勿打开 Steam 或游戏。需要暂停时，请等待 **安全暂停** 完成。
-5. 所有受影响文件通过整文件 SHA-1 回读校验后，程序才会提交安装记录并尝试重启 Steam。
+5. 所有新增和修改文件通过整文件 SHA-1 回读、并确认应移除的路径已不存在后，程序才会提交安装记录并尝试重启 Steam。
 
 **中断后**，重新打开同一份 ArkPatch。若提示恢复写入，请保持 Steam 关闭，保留缓存和备份目录。若提示继续下载，请先启动并登录 Steam。遇到校验失败或路径变化时，先保留现场，避免反复尝试写入。
 
@@ -70,6 +78,7 @@ Set-Location ArkPatch
 ```powershell
 python -B -E -s -X utf8 .\v2\test_v2.py
 python -B -E -s -X utf8 .\v2\test_offline.py
+python -B -E -s -X utf8 .\v2\test_version_index.py
 ```
 
 [数据块调度](v2/layout.py) · [本地清单解析](v2/steam_manifest.py) · [客户端传输](v2/steam_blocks.py) · [写入和恢复](v2/offline_engine.py) · [桌面界面](v2/src/Main.cs)
