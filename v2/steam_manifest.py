@@ -4,6 +4,39 @@ import json,re,struct,hashlib,os
 from pathlib import Path
 from preflight import check,root,acf,game_file
 
+# Read every occurrence, including both UserConfig and MountedConfig. A
+# public target build alone never authorizes a switch from another branch.
+_tokens = re.compile(r'//[^\r\n]*|"(?:\\.|[^"\\])*"|[{}]|[^\s"{}]+|"')
+
+def branch_state(text):
+    tokens = (m[0] for m in _tokens.finditer(text) if not m[0].startswith('//'))
+    state = 'default'
+    depth = 0
+    for key in tokens:
+        if key == '}':
+            depth -= 1
+            if depth < 0:return 'invalid'
+            continue
+        if key == '{':return 'invalid'
+        value = next(tokens, None)
+        if key.strip('"').casefold() != 'betakey':
+            if value in (None, '}', '"') or key == '"':
+                return 'invalid'
+            if value == '{':depth += 1
+            continue
+        if not value or len(value) < 2 or value[0] != '"' or value[-1] != '"':
+            return 'invalid'
+        branch = value[1:-1].casefold()
+        if branch not in ('', 'public'):
+            return 'custom'
+        if branch or state == 'default':
+            state = branch or 'empty'
+    return 'invalid' if depth else state
+
+def require_public(text):
+    check(branch_state(text) in ('default','empty','public'),
+          '无法确认公开分支，请检查 Steam 游戏属性中的测试版设置。')
+
 def number(data,i):
     n=0
     for shift in range(0,70,7):
@@ -83,7 +116,8 @@ def parts():
     check(deps and deps[0][0]=='2399831' and sum(int(d[2]) for d in deps)==int(field('SizeOnDisk')),'unexpected depot set')
     from version_index import versions
     build,gids=versions()
-    check(field('TargetBuildID')==build and 'BetaKey' not in a,'非公开分支或 Steam 版本记录不一致')
+    require_public(a)
+    check(field('TargetBuildID')==build,'Steam 目标与公开版本不一致')
     depots=[];stage=acf.parent/'downloading'
     for k,old,sz in deps:
         hits=list(stage.glob('depot_'+k+'_'+old+'_*.delta'))

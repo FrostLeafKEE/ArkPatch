@@ -169,7 +169,9 @@ def change_presence(path,p,back,progress,fetch,guard,prior):
     check_build(path,target)
 
 def inspect_old(meta,raw):
+    from steam_manifest import require_public
     text=raw.decode('utf-8-sig')
+    require_public(text)
     for k,v in [('appid','2399830'),('buildid',meta['build']),('TargetBuildID',meta['target']),('BytesDownloaded',0),('BytesStaged',0)]:
         check(re.search(r'"'+k+r'"\s+"'+str(v)+r'"',text),'Steam state changed: '+k)
     for d in meta['depots']:

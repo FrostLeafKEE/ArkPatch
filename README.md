@@ -11,9 +11,15 @@ A Windows utility for applying eligible **ARK: Survival Ascended** updates in pl
 
 ## 下载便携版
 
-[下载 ArkPatch v2.1.1 Windows x64 便携版](https://github.com/weq060601-coder/ArkPatch/releases/download/v2.1.1/ArkPatch-v2.1.1-win-x64.zip) · [发布说明与 SHA-256 校验文件](https://github.com/weq060601-coder/ArkPatch/releases/tag/v2.1.1)
+[下载 ArkPatch v2.1.2 Windows x64 便携版](https://github.com/weq060601-coder/ArkPatch/releases/download/v2.1.2/ArkPatch-v2.1.2-win-x64.zip) · [发布说明与 SHA-256 校验文件](https://github.com/weq060601-coder/ArkPatch/releases/tag/v2.1.2)
 
 将整个 ZIP 解压到本地目录，双击 **ArkPatch.exe**。请保留同目录的 `runtime` 和 `v2` 文件夹。便携版内置 Python 3.13，使用 Windows 的 .NET Framework 4.8。GitHub 自动提供的 Source code 压缩包仅包含源码。
+
+## v2.1.2 路径和分支修复
+
+支持可验证的本地目录联接和路径别名。游戏、Steam、缓存和备份按实际磁盘位置处理。游戏目录单独迁移后，安装记录仍从原 Steam 库读取。路径异常时，首页会指出需要检查的目录和原因。请勿在更新期间调整链接或移动目录。
+
+Steam 安装记录中的空 BetaKey 和 public 现在按公开分支处理。检测到其他分支、记录冲突或目标版本与公开版不一致时会停止。诊断报告只记录分支类别和目录状态码，不包含实际路径或自定义分支名。
 
 ## v2.1.1 版本识别修复
 
@@ -24,7 +30,7 @@ A Windows utility for applying eligible **ARK: Survival Ascended** updates in pl
 ## 适用范围
 
 - Windows x64、Steam 桌面客户端、App ID `2399830` 的公开分支。需要已登录且具备游戏授权的账号。
-- 游戏位于单个可识别的本地 Steam 库。工具会从注册表读取客户端目录，并检查 `libraryfolders.vdf`。不支持网络盘或经链接重定向的目录。
+- 游戏位于单个可识别的本地 Steam 库。工具会从注册表读取客户端目录，并检查 `libraryfolders.vdf`。不支持网络盘、失效链接或游戏内被重定向的待更新文件。
 - Steam 已获取新旧内容清单，更新处于暂停状态，尚未下载或暂存此次更新的数据。
 - v2.1.0 支持已安装内容包内的新增、修改和移除。多个内容包的变更路径冲突、清单缺失或旧文件校验失败时会停止。Steam 客户端命令和缓存格式变化也可能影响兼容性。
 
@@ -79,6 +85,7 @@ Set-Location ArkPatch
 python -B -E -s -X utf8 .\v2\test_v2.py
 python -B -E -s -X utf8 .\v2\test_offline.py
 python -B -E -s -X utf8 .\v2\test_version_index.py
+python -B -E -s -X utf8 .\v2\test_compatibility.py
 ```
 
 [数据块调度](v2/layout.py) · [本地清单解析](v2/steam_manifest.py) · [客户端传输](v2/steam_blocks.py) · [写入和恢复](v2/offline_engine.py) · [桌面界面](v2/src/Main.cs)

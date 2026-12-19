@@ -129,5 +129,5 @@ def prepare(meta):
     saved(v/'index.json',content)
     check(not (v/'write'/'transaction.json').exists(),'任务状态变更')
     statefile(settings,{'job':jobid(meta),'hash':hashlib.sha256(content).hexdigest(),
-                        'game':str(root),'backups':str(backups)})
+                        'game':str(root),'backups':str(backups),'record':str(acf)})
     print('恢复数据保存在',v)

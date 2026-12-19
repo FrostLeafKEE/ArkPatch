@@ -15,7 +15,7 @@ using Map=System.Collections.Generic.Dictionary<string,object>;
 using IOPath=System.IO.Path;
 using ShapePath=System.Windows.Shapes.Path;
 
-[assembly: System.Reflection.AssemblyVersion("2.1.1.0")]
+[assembly: System.Reflection.AssemblyVersion("2.1.2.0")]
 internal sealed class ArkLocal {
     static readonly string Folder=AppDomain.CurrentDomain.BaseDirectory;
     static readonly string Work=IOPath.Combine(Folder,"v2");
@@ -38,10 +38,10 @@ internal sealed class ArkLocal {
     string request, mode="", job="", phase="", approval="", cacheBuild="";
     Map record;
     readonly System.Windows.Threading.DispatcherTimer refresh=new System.Windows.Threading.DispatcherTimer{Interval=TimeSpan.FromSeconds(15)};
-    string diagnostic="ArkPatch v2.1.1\r\nmode=initializing";
+    string diagnostic="ArkPatch v2.1.2\r\nmode=initializing";
     static string DiagnosticText(Map v){
-        var lines=new StringBuilder("ArkPatch v2.1.1\r\n");
-        foreach(string key in new[]{"mode","cacheKind","cacheCount","cacheError","steam","build","target","latest","flags","result","touched","beta","manifestIssue","depot"}){
+        var lines=new StringBuilder("ArkPatch v2.1.2\r\n");
+        foreach(string key in new[]{"mode","cacheKind","cacheCount","cacheError","steam","build","target","latest","flags","result","touched","beta","branch","pathRole","pathIssue","manifestIssue","depot"}){
             string value=S(v,key);
             if(Regex.IsMatch(value,@"\A[a-zA-Z0-9_-]{1,24}\z"))lines.AppendLine(key+"="+value);
         }
@@ -166,10 +166,10 @@ internal sealed class ArkLocal {
         Label("Target",S(v,"target")=="0" || S(v,"target")==""?"—":S(v,"target"));
         mode=S(v,"mode"); job=S(v,"job");
         bool steam=S(v,"steam")=="True";
-        Label("Steam",steam?"Steam 正在运行":"Steam 已关闭");
+        Label("Steam",mode=="path"?"Steam 未检查":steam?"Steam 正在运行":"Steam 已关闭");
         UI<Ellipse>("Dot").Fill=Paint(steam?"#0EAD83":"#91A7B0");
         Label("Title",S(v,"title"));Label("Detail",S(v,"detail"));Icon(mode);
-        Label("Installed",S(v,"build"));Label("Latest",S(v,"latest")==""?"—":S(v,"latest"));
+        Label("Installed",S(v,"build")==""?"—":S(v,"build"));Label("Latest",S(v,"latest")==""?"—":S(v,"latest"));
         record=Child(v,"report");
         bool found=N(record,"count")>0;
         Btn("Report").IsEnabled=found;
@@ -186,7 +186,8 @@ internal sealed class ArkLocal {
             Label("Free"+drive,total==0?"不可用":Size(free));
             UI<Border>("Bar"+drive).Width=total>0?Math.Min(306,306*free/total):0;
         }
-        Label("Note",AutoCheck(mode)?"每 15 秒自动复查  ·  上次 "+DateTime.Now.ToString("HH:mm:ss"):mode=="resume"?"写入尚未完成，请保持 Steam 关闭":"仅通过本机 Steam 客户端下载");
+        if(mode=="path" || mode=="branch")Label("Note","可导出脱敏诊断，保留已有恢复材料");
+        else Label("Note",AutoCheck(mode)?"每 15 秒自动复查  ·  上次 "+DateTime.Now.ToString("HH:mm:ss"):mode=="resume"?"写入尚未完成，请保持 Steam 关闭":"仅通过本机 Steam 客户端下载");
         Meter(false);
         ActionButton(mode=="available"?"计算更新方案":mode=="continue"?"继续更新":mode=="resume"?"恢复写入":"重新检查",true);
     }
@@ -304,7 +305,7 @@ internal sealed class ArkLocal {
             }
         }catch(Exception ex){
             Log(ex.ToString());
-            diagnostic="ArkPatch v2.1.1\r\nmode=error\r\n";
+            diagnostic="ArkPatch v2.1.2\r\nmode=error\r\n";
             mode="error";Meter(false);Icon(mode);Label("Title","暂时无法确认状态");
             Label("Detail",ex.Message);Label("Note","请保留恢复材料，查看运行日志");
             ActionButton("重新检查",true);
@@ -351,6 +352,10 @@ internal sealed class ArkLocal {
                 string sample=DiagnosticText(new Map{{"mode","mismatch"},{"target","222"},{"backupPath","PRIVATE"},{"steam","C:/PRIVATE"},{"latest","123\nPRIVATE"}});
                 if(sample.Contains("PRIVATE") || !sample.Contains("target=222") || !sample.Contains("mode=mismatch"))return 4;
                 if(!AutoCheck("mismatch") || !AutoCheck("unknown") || !AutoCheck("manifest") || !AutoCheck("pending") || AutoCheck("resume") || AutoCheck("available"))return 5;
+                instance.Status(new Map{{"mode","path"},{"pathRole","backup"},{"pathIssue","relative"},{"detail","PRIVATE"}});
+                if(!instance.diagnostic.Contains("pathRole=backup") || !instance.diagnostic.Contains("pathIssue=relative") || instance.diagnostic.Contains("PRIVATE"))return 6;
+                string branch=DiagnosticText(new Map{{"branch","custom"},{"BetaKey","PRIVATE"}});
+                if(!branch.Contains("branch=custom") || branch.Contains("PRIVATE"))return 7;
                 if(Python!=IOPath.Combine(Folder,"runtime","python.exe"))return 2;
                 instance.request=Guid.NewGuid().ToString("N");
                 var check=instance.Command("status");
